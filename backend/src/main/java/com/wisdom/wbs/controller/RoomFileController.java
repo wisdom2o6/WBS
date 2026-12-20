@@ -4,6 +4,7 @@ import com.wisdom.wbs.entity.Room;
 import com.wisdom.wbs.entity.RoomFile;
 import com.wisdom.wbs.entity.User;
 import com.wisdom.wbs.repository.RoomFileRepository;
+import com.wisdom.wbs.repository.RoomMessageRepository;
 import com.wisdom.wbs.repository.RoomRepository;
 import com.wisdom.wbs.repository.UserRepository;
 import com.wisdom.wbs.security.RoomPermissionService;
@@ -11,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -39,6 +41,7 @@ import java.util.UUID;
 public class RoomFileController {
 
     private final RoomFileRepository roomFileRepository;
+    private final RoomMessageRepository roomMessageRepository;
     private final UserRepository userRepository;
     private final RoomRepository roomRepository;
     private final RoomPermissionService permissionService;
@@ -182,6 +185,7 @@ public class RoomFileController {
         }).orElse(ResponseEntity.notFound().build());
     }
 
+    @Transactional
     @DeleteMapping("/api/rooms/{roomId}/files/{fileId}")
     public ResponseEntity<?> deleteFile(@PathVariable UUID roomId, @PathVariable UUID fileId, Authentication authentication) {
         permissionService.assertCanEdit(roomId, authentication.getName());
@@ -189,6 +193,7 @@ public class RoomFileController {
             if (!roomId.equals(roomFile.getRoomId())) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "File does not exist in this room.");
             }
+            roomMessageRepository.clearAttachmentFileId(fileId);
             if (roomFile.getFileUrl() != null) {
                 String storedName = roomFile.getFileUrl().substring(roomFile.getFileUrl().lastIndexOf('/') + 1);
                 File physicalFile = new File(System.getProperty("user.dir") + File.separator + "uploads", storedName);

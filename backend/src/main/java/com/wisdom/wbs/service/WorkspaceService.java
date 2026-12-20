@@ -20,6 +20,12 @@ import java.util.UUID;
 public class WorkspaceService {
 
     private final RoomFileRepository roomFileRepository;
+    private final RoomDocumentRepository roomDocumentRepository;
+    private final RoomMessageRepository roomMessageRepository;
+    private final MessageReactionRepository messageReactionRepository;
+    private final RoomKeyEnvelopeRepository roomKeyEnvelopeRepository;
+    private final WorkspaceTaskRepository workspaceTaskRepository;
+    private final AppNotificationRepository appNotificationRepository;
     private final WorkspaceRepository workspaceRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final UserRepository userRepository;
@@ -91,16 +97,19 @@ public class WorkspaceService {
     public void deleteWorkspace(UUID id, String username) {
         requireWorkspaceOwner(id, username);
         List<Project> projects = projectRepository.findByWorkspaceId(id);
+        List<Room> allRooms = roomRepository.findByProjectWorkspaceId(id);
+        cleanupRooms(allRooms);
 
-        for (Project project : projects) {
-            List<Room> rooms = roomRepository.findByProjectId(project.getId());
-            for (Room room : rooms) {
-                canvasObjectRepository.deleteByRoomId(room.getId());
-            }
-            roomRepository.deleteAll(rooms);
+        roomDocumentRepository.deleteByWorkspaceId(id);
+        workspaceTaskRepository.deleteByWorkspaceId(id);
+        appNotificationRepository.deleteByWorkspaceId(id);
+
+        if (!projects.isEmpty()) {
+            List<UUID> projectIds = projects.stream().map(Project::getId).toList();
+            projectMemberRepository.deleteByIdProjectIdIn(projectIds);
+            projectRepository.deleteAll(projects);
+            projectRepository.flush();
         }
-
-        projectRepository.deleteAll(projects);
         workspaceMemberRepository.deleteByWorkspaceId(id);
         workspaceRepository.deleteById(id);
     }
@@ -179,10 +188,10 @@ public class WorkspaceService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project không tồn tại"));
         requireProjectManager(project, username);
         List<Room> rooms = roomRepository.findByProjectId(id);
-        for (Room room : rooms) {
-            canvasObjectRepository.deleteByRoomId(room.getId());
-        }
-        roomRepository.deleteAll(rooms);
+        cleanupRooms(rooms);
+        roomDocumentRepository.deleteByProjectId(id);
+        workspaceTaskRepository.deleteByProjectId(id);
+        projectMemberRepository.deleteByIdProjectId(id);
         projectRepository.deleteById(id);
     }
 
@@ -272,11 +281,37 @@ public class WorkspaceService {
 
     @Transactional
     public void deleteRoom(UUID id, String username) {
+        Room room = roomRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Room không tồn tại"));
         if (!roomPermissionService.canManageMembers(id, username)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Room owner permission is required.");
         }
-        // 1. Delete physical files and database records for this room
-        List<RoomFile> files = roomFileRepository.findByRoomIdOrderByCreatedAtDesc(id);
+        cleanupRooms(List.of(room));
+    }
+
+    private void cleanupRooms(List<Room> rooms) {
+        if (rooms == null || rooms.isEmpty()) {
+            return;
+        }
+        List<UUID> roomIds = rooms.stream().map(Room::getId).toList();
+
+        // 1. Delete reactions and messages (clearing replyTo self-reference first)
+        List<UUID> messageIds = roomMessageRepository.findIdsByRoomIdIn(roomIds);
+        if (!messageIds.isEmpty()) {
+            messageReactionRepository.deleteByIdMessageIdIn(messageIds);
+        }
+        roomMessageRepository.clearReplyToByRoomIdIn(roomIds);
+        roomMessageRepository.deleteByRoomIdIn(roomIds);
+
+        // 2. Delete room E2EE key envelopes and memberships
+        roomKeyEnvelopeRepository.deleteByIdRoomIdIn(roomIds);
+        roomMemberRepository.deleteByIdRoomIdIn(roomIds);
+
+        // 3. Delete room documents
+        roomDocumentRepository.deleteByRoomIdIn(roomIds);
+
+        // 4. Delete physical files and room_files records
+        List<RoomFile> files = roomFileRepository.findByRoomIdInOrderByCreatedAtDesc(roomIds);
         for (RoomFile file : files) {
             if (file.getFileUrl() != null) {
                 String storedName = file.getFileUrl().substring(file.getFileUrl().lastIndexOf('/') + 1);
@@ -286,11 +321,12 @@ public class WorkspaceService {
                 }
             }
         }
-        roomFileRepository.deleteAll(files);
+        roomFileRepository.deleteByRoomIdIn(roomIds);
 
-        // 2. Delete canvas objects and room
-        canvasObjectRepository.deleteByRoomId(id);
-        roomRepository.deleteById(id);
+        // 5. Delete canvas objects and finally the rooms
+        canvasObjectRepository.deleteByRoomIdIn(roomIds);
+        roomRepository.deleteAllById(roomIds);
+        roomRepository.flush();
     }
 
     // --- MEMBERSHIP ---
