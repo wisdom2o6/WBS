@@ -21,6 +21,7 @@ public interface RoomMessageRepository extends JpaRepository<RoomMessage, UUID> 
     // Các hàm mở rộng Phase 5
     Optional<RoomMessage> findByRoomIdAndClientMessageId(UUID roomId, UUID clientMessageId);
     List<RoomMessage> findTop50ByRoomIdOrderByCreatedAtDesc(UUID roomId);
+    List<RoomMessage> findByRoomIdOrderByCreatedAtDesc(UUID roomId, Pageable pageable);
     List<RoomMessage> findTop50ByRoomIdAndCreatedAtBeforeOrderByCreatedAtDesc(UUID roomId, Instant before);
     List<RoomMessage> findByRoomIdAndCreatedAtAfterOrderByCreatedAtAsc(UUID roomId, Instant after);
     List<RoomMessage> findByIdIn(Collection<UUID> ids);

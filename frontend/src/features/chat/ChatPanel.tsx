@@ -17,6 +17,7 @@ import {
 } from "../../components/ui";
 import { Icon } from "../../components/Icon";
 import { ProtectedImage } from "../../components/ProtectedImage";
+import { ChatSummaryDialog } from "../../components/ChatSummaryDialog";
 import { StatusIndicator } from "../../components/patterns";
 import { errorMessage } from "../../services/workspace";
 import { isProtectedUpload, openProtectedFile } from "../../utils/protectedFiles";
@@ -130,12 +131,19 @@ export function ChatPanel({
   const [reactingKey, setReactingKey] = useState<string | null>(null);
   const [deletingTarget, setDeletingTarget] = useState<ChatMessage | null>(null);
   const [showPins, setShowPins] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
   const [mention, setMention] = useState(false);
   const [attachment, setAttachment] = useState<ChatMessage["attachment"]>();
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [firstUnreadKey, setFirstUnreadKey] = useState<string | null>(null);
 
   const file = useRef<HTMLInputElement>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const isAtBottomRef = useRef(true);
+  const prevMsgCountRef = useRef(messages.length);
+  const hasInitialScrollRef = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingRef = useRef(false);
   const sendingRef = useRef(false);
@@ -143,9 +151,87 @@ export function ChatPanel({
 
   const live = demo || connected;
 
+  const isOwnMessage = (m: ChatMessage) =>
+    (!!myUserId && m.senderId === myUserId) ||
+    m.senderUsername === username ||
+    m.senderUsername === displayName;
+
+  const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
+    bottom.current?.scrollIntoView({ block: "nearest", behavior });
+    isAtBottomRef.current = true;
+    setUnreadCount(0);
+    setFirstUnreadKey(null);
+  };
+
+  const scrollToUnread = () => {
+    if (showPins) {
+      setShowPins(false);
+      requestAnimationFrame(() => {
+        if (firstUnreadKey) {
+          const target = timelineRef.current?.querySelector(
+            `[data-msg-key="${CSS.escape(firstUnreadKey)}"]`,
+          );
+          if (target) {
+            target.scrollIntoView({ block: "center", behavior: "smooth" });
+            return;
+          }
+        }
+        scrollToBottom("smooth");
+      });
+      return;
+    }
+    if (firstUnreadKey) {
+      const target = timelineRef.current?.querySelector(
+        `[data-msg-key="${CSS.escape(firstUnreadKey)}"]`,
+      );
+      if (target) {
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+        setUnreadCount(0);
+        setFirstUnreadKey(null);
+        return;
+      }
+    }
+    scrollToBottom("smooth");
+  };
+
+  const handleTimelineScroll = () => {
+    const el = timelineRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distanceFromBottom < 80;
+    isAtBottomRef.current = atBottom;
+    if (atBottom && unreadCount > 0) {
+      setUnreadCount(0);
+      setFirstUnreadKey(null);
+    }
+  };
+
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [messages.length]);
+    if (!hasInitialScrollRef.current && messages.length > 0) {
+      hasInitialScrollRef.current = true;
+      prevMsgCountRef.current = messages.length;
+      bottom.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+      isAtBottomRef.current = true;
+      return;
+    }
+    const prevCount = prevMsgCountRef.current;
+    prevMsgCountRef.current = messages.length;
+    if (messages.length <= prevCount) return;
+
+    const added = messages.slice(prevCount);
+    const hasOwn = added.some((m) => !m.system && isOwnMessage(m));
+    const incomingFromOthers = added.filter((m) => !m.system && !isOwnMessage(m));
+
+    if (hasOwn || (isAtBottomRef.current && !showPins)) {
+      bottom.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      isAtBottomRef.current = true;
+      setUnreadCount(0);
+      setFirstUnreadKey(null);
+    } else if (incomingFromOthers.length > 0) {
+      setUnreadCount((c) => c + incomingFromOthers.length);
+      setFirstUnreadKey((prev) => prev || msgKey(incomingFromOthers[0], prevCount));
+    }
+  }, [messages.length, showPins]);
 
   useEffect(() => {
     return () => {
@@ -178,6 +264,25 @@ export function ChatPanel({
     members.find((p) => p.username === u || p.fullName === u)?.fullName ||
     u ||
     "Member";
+
+  const avatarFor = (u: string, senderId?: string) => {
+    const matched = members.find(
+      (p) =>
+        (!!senderId && p.userId === senderId) ||
+        p.username === u ||
+        p.fullName === u,
+    );
+    if (matched?.avatarUrl) return matched.avatarUrl;
+    if (
+      user?.avatarUrl &&
+      ((!!myUserId && senderId === myUserId) ||
+        u === username ||
+        u === displayName)
+    ) {
+      return user.avatarUrl;
+    }
+    return undefined;
+  };
 
   const patchByKey = (targetKey: string, patch: Partial<ChatMessage>) =>
     setMessages((prev) =>
@@ -405,9 +510,15 @@ export function ChatPanel({
           onClick={() => setShowPins(false)}
         >
           Team conversation
-          <span className="tab-count">
-            {messages.filter((m) => !m.system).length}
-          </span>
+          {unreadCount > 0 ? (
+            <span className="tab-count" style={{ background: "#2455d6", color: "#fff" }}>
+              {unreadCount}
+            </span>
+          ) : (
+            <span className="tab-count">
+              {messages.filter((m) => !m.system).length}
+            </span>
+          )}
         </Button>
         <Button
           variant="ghost"
@@ -425,7 +536,12 @@ export function ChatPanel({
           {members.map((m, i) => (
             <div key={m.userId}>
               <span className="chat-member-avatar">
-                <Avatar name={m.fullName} tone={i} size="small" />
+                <Avatar
+                  name={m.fullName}
+                  src={m.avatarUrl || undefined}
+                  tone={i}
+                  size="small"
+                />
                 {onlineSample.includes(m.username) && <i title="Active" />}
               </span>
               <span>{m.fullName}</span>
@@ -479,14 +595,23 @@ export function ChatPanel({
               )}
             </span>
           </div>
-          <div className="search-input">
-            <Icon name="search" size={15} />
-            <Input
-              placeholder="Find in this conversation…"
-              aria-label="Search loaded chat messages"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Button
+              variant="secondary"
+              icon="sparkles"
+              onClick={() => setShowSummary(true)}
+            >
+              Tóm tắt chat
+            </Button>
+            <div className="search-input">
+              <Icon name="search" size={15} />
+              <Input
+                placeholder="Find in this conversation…"
+                aria-label="Search loaded chat messages"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
           </div>
         </div>
         {!demo && connection === "reconnecting" && (
@@ -501,7 +626,11 @@ export function ChatPanel({
             The room connection was rejected. Messages can’t be delivered.
           </div>
         )}
-        <div className="chat-timeline">
+        <div
+          className="chat-timeline"
+          ref={timelineRef}
+          onScroll={handleTimelineScroll}
+        >
           {!demo && hasMore && onLoadMore && !showPins && !query && (
             <div style={{ textAlign: "center", padding: "8px 0" }}>
               <Button
@@ -550,12 +679,22 @@ export function ChatPanel({
             const { reply: replyText, body } = parseReply(m);
             const isImage = m.attachment?.type?.startsWith("image/");
             return (
-              <div key={m._key}>
-                {m.unreadBoundary && !query && !showPins && (
-                  <div className="chat-unread-divider">
-                    <span>NEW MESSAGES</span>
-                  </div>
-                )}
+              <div key={m._key} data-msg-key={m._key}>
+                {(m.unreadBoundary || m._key === firstUnreadKey) &&
+                  !query &&
+                  !showPins && (
+                    <div
+                      className="chat-unread-divider"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => scrollToBottom("smooth")}
+                    >
+                      <span>
+                        {unreadCount > 0
+                          ? `${unreadCount} tin nhắn mới`
+                          : "NEW MESSAGES"}
+                      </span>
+                    </div>
+                  )}
                 <div
                   className={`chat-message ${grouped ? "grouped" : ""} ${selectedKey === m._key ? "selected" : ""} ${m.status ? `status-${m.status}` : ""} ${own ? "own" : ""}`}
                   tabIndex={0}
@@ -569,7 +708,11 @@ export function ChatPanel({
                       <time>{m.timestamp}</time>
                     </span>
                   ) : (
-                    <Avatar name={nameFor(m.senderUsername)} tone={i} />
+                    <Avatar
+                      name={nameFor(m.senderUsername)}
+                      src={avatarFor(m.senderUsername, m.senderId)}
+                      tone={i}
+                    />
                   )}
                   <div className="message-content">
                     {!grouped && (
@@ -784,6 +927,30 @@ export function ChatPanel({
           )}
           <div ref={bottom} />
         </div>
+        {unreadCount > 0 && (
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              padding: "6px 12px 0",
+              position: "relative",
+              zIndex: 5,
+            }}
+          >
+            <Button
+              variant="primary"
+              style={{
+                borderRadius: 999,
+                padding: "6px 14px",
+                fontSize: 12,
+                boxShadow: "0 4px 14px rgba(36, 85, 214, 0.28)",
+              }}
+              onClick={scrollToUnread}
+            >
+              {unreadCount} tin nhắn mới ↓
+            </Button>
+          </div>
+        )}
         <div className="chat-composer-area">
           {!canPost ? (
             <div className="composer-readonly">
@@ -971,6 +1138,16 @@ export function ChatPanel({
             setDeletingTarget(null);
             setSelectedKey(null);
           }}
+        />
+      )}
+      {showSummary && (
+        <ChatSummaryDialog
+          apiBase={API_ENDPOINT}
+          roomId={roomId}
+          token={token}
+          demo={demo}
+          loadedMessages={messages}
+          onClose={() => setShowSummary(false)}
         />
       )}
     </div>

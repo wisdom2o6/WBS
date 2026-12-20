@@ -7,6 +7,7 @@ import com.wisdom.wbs.entity.*;
 import com.wisdom.wbs.repository.*;
 import com.wisdom.wbs.security.RoomPermissionService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
@@ -34,6 +35,11 @@ public class RoomChatService {
     // 1. Lấy lịch sử tin nhắn (trả về thứ tự thời gian tăng dần ASC)
     @Transactional(readOnly = true)
     public List<ChatMessageDTO> getHistory(UUID roomId, UUID beforeId, UUID afterId, String principal) {
+        return getHistory(roomId, beforeId, afterId, null, principal);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ChatMessageDTO> getHistory(UUID roomId, UUID beforeId, UUID afterId, Integer limit, String principal) {
         requireAccess(roomId, principal, false);
 
         List<RoomMessage> raw;
@@ -47,7 +53,12 @@ public class RoomChatService {
             raw = new ArrayList<>(messageRepository.findTop50ByRoomIdAndCreatedAtBeforeOrderByCreatedAtDesc(roomId, anchor.getCreatedAt()));
             Collections.reverse(raw);
         } else {
-            raw = new ArrayList<>(messageRepository.findTop50ByRoomIdOrderByCreatedAtDesc(roomId));
+            int safeLimit = limit == null ? 50 : Math.max(1, Math.min(100, limit));
+            if (safeLimit == 50) {
+                raw = new ArrayList<>(messageRepository.findTop50ByRoomIdOrderByCreatedAtDesc(roomId));
+            } else {
+                raw = new ArrayList<>(messageRepository.findByRoomIdOrderByCreatedAtDesc(roomId, PageRequest.of(0, safeLimit)));
+            }
             Collections.reverse(raw);
         }
 

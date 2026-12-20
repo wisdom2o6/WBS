@@ -39,6 +39,20 @@ public class DocumentAiService {
 
     public String generate(String username, DocumentAiRequest request) {
         String task = DocumentAiPrompt.validateAndBuild(request);
+        try {
+            // A JSON-encoded data payload separates the source from the task.
+            String data = mapper.writeValueAsString(Map.of(
+                    "task", task,
+                    "writingInstruction", "write".equals(request.action()) && request.instruction() != null ? request.instruction() : "",
+                    "sourceText", request.text() == null ? "" : request.text()));
+            return callGemini(username, DocumentAiPrompt.SYSTEM, data, 4096, Duration.ofSeconds(60));
+        } catch (IOException e) {
+            throw new Failure(HttpStatus.BAD_GATEWAY, "Could not prepare the AI request.");
+        }
+    }
+
+    /** Shared server-only Gemini call reusing API key, model, concurrency slot, rate limit and error handling. */
+    public String callGemini(String username, String systemInstruction, String userData, int maxOutputTokens, Duration timeout) {
         if (apiKey.isEmpty() || !model.matches("[A-Za-z0-9._-]+")) {
             throw new Failure(HttpStatus.SERVICE_UNAVAILABLE, "AI is not configured on this server.");
         }
@@ -47,18 +61,13 @@ public class DocumentAiService {
         }
         try {
             limit(username);
-            // A JSON-encoded data payload separates the source from the task.
-            String data = mapper.writeValueAsString(Map.of(
-                    "task", task,
-                    "writingInstruction", "write".equals(request.action()) && request.instruction() != null ? request.instruction() : "",
-                    "sourceText", request.text() == null ? "" : request.text()));
             String payload = mapper.writeValueAsString(Map.of(
-                    "systemInstruction", Map.of("parts", List.of(Map.of("text", DocumentAiPrompt.SYSTEM))),
-                    "contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", data)))),
-                    "generationConfig", Map.of("maxOutputTokens", 4096)));
+                    "systemInstruction", Map.of("parts", List.of(Map.of("text", systemInstruction))),
+                    "contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", userData)))),
+                    "generationConfig", Map.of("maxOutputTokens", maxOutputTokens)));
             HttpRequest httpRequest = HttpRequest.newBuilder(
                             URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"))
-                    .timeout(Duration.ofSeconds(60))
+                    .timeout(timeout)
                     .header("Content-Type", "application/json")
                     .header("x-goog-api-key", apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(payload)).build();

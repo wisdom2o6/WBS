@@ -32,8 +32,9 @@ public class RoomChatController {
             @PathVariable UUID roomId,
             @RequestParam(required = false) UUID before,
             @RequestParam(required = false) UUID after,
+            @RequestParam(required = false) Integer limit,
             Authentication auth) {
-        return chatService.getHistory(roomId, before, after, auth.getName());
+        return chatService.getHistory(roomId, before, after, limit, auth.getName());
     }
 
     @PostMapping("/api/v1/rooms/{roomId}/messages")

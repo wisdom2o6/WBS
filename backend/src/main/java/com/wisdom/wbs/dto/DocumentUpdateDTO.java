@@ -1,11 +1,12 @@
 package com.wisdom.wbs.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Data;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @Data
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class DocumentUpdateDTO {
     private String senderId;
     private UUID documentId;

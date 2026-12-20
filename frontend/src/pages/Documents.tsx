@@ -480,19 +480,35 @@ export default function Documents({ roomId }: { roomId?: string }) {
               };
               let doc = local;
               if (!demo) {
-                const response = await fetch(
-                  `${API_BASE}/workspaces/${workspace.id}/documents`,
-                  {
-                    method: "POST",
-                    headers: authHeaders(),
-                    body: JSON.stringify(local),
-                  },
-                );
-                if (!response.ok) {
-                  toast("Document could not be created on the server.", true);
+                try {
+                  const response = await fetch(
+                    `${API_BASE}/workspaces/${workspace.id}/documents`,
+                    {
+                      method: "POST",
+                      headers: authHeaders(),
+                      body: JSON.stringify({
+                        title: local.title,
+                        description: local.description,
+                        projectId: local.projectId || null,
+                        roomId: local.roomId || null,
+                        blocks: local.blocks,
+                      }),
+                    },
+                  );
+                  if (!response.ok) {
+                    const errBody = await response.json().catch(() => null);
+                    const serverMsg =
+                      typeof errBody?.message === "string" && errBody.message.trim()
+                        ? errBody.message
+                        : `HTTP ${response.status}: Document could not be created on the server.`;
+                    toast(serverMsg, true);
+                    return;
+                  }
+                  doc = await response.json();
+                } catch {
+                  toast("Unable to reach the server to create this document.", true);
                   return;
                 }
-                doc = await response.json();
               }
               setDocuments((prev) => [...prev, doc]);
               logActivity(
