@@ -11,6 +11,7 @@ import {
   Dropdown,
   EmptyState,
   Heading,
+  resolveAvatarUrl,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { ResourceDialog } from "../components/ResourceDialog";
@@ -21,11 +22,13 @@ import { getRecentRooms } from "../services/recentRooms";
 
 type WorkspaceMemberItem = ReturnType<typeof useWorkspace>["members"][number];
 
+type AvatarMemberItem = { fullName: string; avatarUrl?: string | null };
+
 const projectMembersCache = new Map<
-string,
-{ names: string[]; ts: number }
+  string,
+  { members: AvatarMemberItem[]; ts: number }
 >();
-const inFlightRequests = new Map<string, Promise<string[]>>();
+const inFlightRequests = new Map<string, Promise<AvatarMemberItem[]>>();
 
 const API_BASE = (
   import.meta.env.VITE_API_URL || "https://wbs-s6f8.onrender.com"
@@ -56,32 +59,32 @@ function getAuthToken(): string {
   return "";
 }
 
-function getBaseProjectNames(
+function getBaseProjectMembers(
   project: Project,
   workspaceMembers: WorkspaceMemberItem[],
-) {
+): AvatarMemberItem[] {
   return workspaceMembers
     .filter(
       (m) =>
         m.role === "OWNER" ||
         (project.createdByName && m.fullName === project.createdByName),
     )
-    .map((m) => m.fullName);
+    .map((m) => ({ fullName: m.fullName, avatarUrl: m.avatarUrl }));
 }
 
-async function fetchProjectMemberNames(
+async function fetchProjectMembers(
   project: Project,
   workspaceMembers: WorkspaceMemberItem[],
-): Promise<string[]> {
+): Promise<AvatarMemberItem[]> {
   const cached = projectMembersCache.get(project.id);
   if (cached && Date.now() - cached.ts < 5000) {
-    return cached.names;
+    return cached.members;
   }
 
   const existing = inFlightRequests.get(project.id);
   if (existing) return existing;
 
-  const baseNames = getBaseProjectNames(project, workspaceMembers);
+  const baseMembers = getBaseProjectMembers(project, workspaceMembers);
   const request = (async () => {
     try {
       const token = getAuthToken();
@@ -91,7 +94,7 @@ async function fetchProjectMemberNames(
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         },
       );
-      if (!res.ok) return baseNames;
+      if (!res.ok) return baseMembers;
 
       const raw = await res.json();
       const list: Array<{
@@ -99,6 +102,7 @@ async function fetchProjectMemberNames(
         id?: string;
         fullName?: string;
         email?: string;
+        avatarUrl?: string | null;
       }> = Array.isArray(raw)
         ? raw
         : Array.isArray(raw?.data)
@@ -107,7 +111,7 @@ async function fetchProjectMemberNames(
             ? raw.members
             : [];
 
-      const merged = [...baseNames];
+      const merged = [...baseMembers];
       for (const item of list) {
         const uid = item.userId || item.id;
         const matched = workspaceMembers.find(
@@ -115,15 +119,16 @@ async function fetchProjectMemberNames(
             (uid && wm.userId === uid) ||
             (item.email && wm.email === item.email),
         );
-        const resolvedName = matched?.fullName || item.fullName;
-        if (resolvedName && !merged.includes(resolvedName)) {
-          merged.push(resolvedName);
+        const fullName = matched?.fullName || item.fullName;
+        const avatarUrl = matched?.avatarUrl || item.avatarUrl || undefined;
+        if (fullName && !merged.some((p) => p.fullName === fullName)) {
+          merged.push({ fullName, avatarUrl });
         }
       }
-      projectMembersCache.set(project.id, { names: merged, ts: Date.now() });
+      projectMembersCache.set(project.id, { members: merged, ts: Date.now() });
       return merged;
     } catch {
-      return baseNames;
+      return baseMembers;
     } finally {
       inFlightRequests.delete(project.id);
     }
@@ -133,39 +138,43 @@ async function fetchProjectMemberNames(
   return request;
 }
 
-function useProjectMemberNames(
+function useProjectMembers(
   project: Project,
   workspaceMembers: WorkspaceMemberItem[],
   demo: boolean,
   index = 0,
-) {
-  const [names, setNames] = useState<string[]>(() => {
+): AvatarMemberItem[] {
+  const [list, setList] = useState<AvatarMemberItem[]>(() => {
     if (demo) {
       const start = index % Math.max(1, workspaceMembers.length - 2);
-      return workspaceMembers.slice(start, start + 3).map((m) => m.fullName);
+      return workspaceMembers
+        .slice(start, start + 3)
+        .map((m) => ({ fullName: m.fullName, avatarUrl: m.avatarUrl }));
     }
-    return getBaseProjectNames(project, workspaceMembers);
+    return getBaseProjectMembers(project, workspaceMembers);
   });
 
   useEffect(() => {
     if (demo) {
       const start = index % Math.max(1, workspaceMembers.length - 2);
-      setNames(
-        workspaceMembers.slice(start, start + 3).map((m) => m.fullName),
+      setList(
+        workspaceMembers
+          .slice(start, start + 3)
+          .map((m) => ({ fullName: m.fullName, avatarUrl: m.avatarUrl })),
       );
       return;
     }
     let active = true;
-    setNames(getBaseProjectNames(project, workspaceMembers));
-    fetchProjectMemberNames(project, workspaceMembers).then((resolved) => {
-      if (active) setNames(resolved);
+    setList(getBaseProjectMembers(project, workspaceMembers));
+    fetchProjectMembers(project, workspaceMembers).then((resolved) => {
+      if (active) setList(resolved);
     });
     return () => {
       active = false;
     };
   }, [project, workspaceMembers, demo, index]);
 
-  return names;
+  return list;
 }
 
 export function BoardPreview({ variant = 0 }: { variant?: number }) {
@@ -269,7 +278,7 @@ export function RoomCard({
   const { base, members, demo } = useWorkspace();
   const { items, dialogs } = useResourceActions("room", room);
   const activity = room.lastActivity;
-  const memberNames = useProjectMemberNames(project, members, demo, index);
+  const projectMembers = useProjectMembers(project, members, demo, index);
   return (
     <div className="room-with-actions">
       <ContextMenu actions={items}>
@@ -307,7 +316,7 @@ export function RoomCard({
                 </span>
               )}
             </span>
-            <Avatars names={memberNames} limit={3} />
+            <Avatars items={projectMembers} limit={3} />
           </div>
         </Link>
       </ContextMenu>
@@ -335,7 +344,7 @@ function ProjectTableRow({
   index: number;
 }) {
   const { base, members, demo } = useWorkspace();
-  const memberNames = useProjectMemberNames(project, members, demo, index);
+  const projectMembers = useProjectMembers(project, members, demo, index);
   return (
     <Link className="project-table-row" to={`${base}/projects/${project.id}`}>
       <div className="project-name">
@@ -347,7 +356,7 @@ function ProjectTableRow({
           <small>{project.description || "A space for shared work."}</small>
         </div>
       </div>
-      <Avatars names={memberNames} limit={3} />
+      <Avatars items={projectMembers} limit={3} />
       <span className="room-number">{project.rooms.length} rooms</span>
       <span className="muted small-text">
         {project.createdAt
@@ -652,7 +661,11 @@ export const Dashboard = () => {
                   <small>{location(d.projectId, d.roomId)}</small>
                 </span>
                 <span className="recent-doc-meta">
-                  <Avatar name={d.author} size="small" />
+                  <Avatar
+                    name={d.author}
+                    src={resolveAvatarUrl(d.author, members, user)}
+                    size="small"
+                  />
                   <span>
                     <small>{d.author.split(" ")[0]}</small>
                     <time>{shortDate(d.updatedAt)}</time>
@@ -717,7 +730,12 @@ export const Dashboard = () => {
                 to={`${base}${a.path}`}
               >
                 <span className="activity-avatar">
-                  <Avatar name={a.actor} tone={i} size="small" />
+                  <Avatar
+                    name={a.actor}
+                    src={resolveAvatarUrl(a.actor, members, user)}
+                    tone={i}
+                    size="small"
+                  />
                   <span>
                     <Icon name={a.icon} size={9} />
                   </span>

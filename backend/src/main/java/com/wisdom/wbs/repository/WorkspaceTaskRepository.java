@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface WorkspaceTaskRepository extends JpaRepository<WorkspaceTask, UUID> {
@@ -14,6 +15,7 @@ public interface WorkspaceTaskRepository extends JpaRepository<WorkspaceTask, UU
     List<WorkspaceTask> findByWorkspaceIdAndAssigneeIdOrWorkspaceIdAndCreatedByIdOrderByCreatedAtDesc(
             UUID workspaceId1, UUID assigneeId, UUID workspaceId2, UUID createdById
     );
+    Optional<WorkspaceTask> findByWorkspaceIdAndSourceKey(UUID workspaceId, String sourceKey);
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("DELETE FROM WorkspaceTask t WHERE t.projectId = :projectId")

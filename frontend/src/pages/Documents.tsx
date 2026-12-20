@@ -9,6 +9,7 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { useWorkspace } from "../context/WorkspaceContext";
 import {
   Avatar,
@@ -23,6 +24,7 @@ import {
   Input,
   Modal,
   Notice,
+  resolveAvatarUrl,
   Select,
   Textarea,
   useToast,
@@ -197,8 +199,9 @@ function editedLabel(iso: string) {
 
 export default function Documents({ roomId }: { roomId?: string }) {
   const { documentId } = useParams();
-  const { documents, setDocuments, workspace, base, demo, logActivity, can, role } =
+  const { documents, setDocuments, workspace, members, base, demo, logActivity, can, role } =
     useWorkspace();
+  const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const [creating, setCreating] = useState(params.has("create"));
   const [title, setTitle] = useState("");
@@ -384,7 +387,11 @@ export default function Documents({ roomId }: { roomId?: string }) {
                   {room ? room.name : project ? project.name : "Workspace"}
                 </span>
                 <span className="document-meta">
-                  <Avatar name={d.author} size="small" />
+                  <Avatar
+                    name={d.author}
+                    src={resolveAvatarUrl(d.author, members, user)}
+                    size="small"
+                  />
                   <span>
                     <small>{d.author}</small>
                     <time>{editedLabel(d.updatedAt)}</time>
@@ -778,7 +785,8 @@ function DocumentEditor({
   onOpen: (id: string) => void;
   onDuplicate: (doc: Document) => Document;
 }) {
-  const { setDocuments, workspace, base, demo, can, assets, role } = useWorkspace();
+  const { setDocuments, workspace, members, base, demo, can, assets, role } = useWorkspace();
+  const { user } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const readOnly = !can.edit;
@@ -1269,7 +1277,11 @@ function DocumentEditor({
           />
         )}
         <div className="document-byline">
-          <Avatar name={doc.author} size="small" />
+          <Avatar
+            name={doc.author}
+            src={resolveAvatarUrl(doc.author, members, user)}
+            size="small"
+          />
           <span>{doc.author}</span>
           <span>·</span>
           <span>Edited {editedLabel(doc.updatedAt)}</span>

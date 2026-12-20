@@ -47,6 +47,10 @@ public class WorkspaceTaskService {
     }
 
     public WorkspaceTaskDTO createTask(UUID workspaceId, CreateTaskRequest req, String principal) {
+        return createTask(workspaceId, req, principal, null);
+    }
+
+    public WorkspaceTaskDTO createTask(UUID workspaceId, CreateTaskRequest req, String principal, String sourceKey) {
         User creator = resolveUser(principal);
         WorkspaceMember creatorMember = requireWorkspaceMember(workspaceId, creator.getId());
 
@@ -66,6 +70,7 @@ public class WorkspaceTaskService {
             assignee = assigneeMember.getUser();
         }
 
+        String normalizedSourceKey = sourceKey != null && !sourceKey.isBlank() ? sourceKey.trim() : null;
         String creatorName = displayName(creator);
         String priority = "IMPORTANT".equalsIgnoreCase(req.getPriority()) ? "IMPORTANT" : "NORMAL";
         Instant now = Instant.now();
@@ -83,6 +88,7 @@ public class WorkspaceTaskService {
                 .dueDate(req.getDue() != null && !req.getDue().isBlank() ? req.getDue().trim() : "No due date")
                 .priority(priority)
                 .status("OPEN")
+                .sourceKey(normalizedSourceKey)
                 .createdAt(now)
                 .updatedAt(now)
                 .build());

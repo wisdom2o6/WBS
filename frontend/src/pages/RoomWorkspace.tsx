@@ -43,7 +43,9 @@ export default function RoomWorkspace() {
   const room = project?.rooms.find((r) => r.id === roomId);
 
   const [projectRole, setProjectRole] = useState<Member["role"] | null>(null);
-  const [projectMemberNames, setProjectMemberNames] = useState<string[]>([]);
+  const [projectMembers, setProjectMembers] = useState<
+    { fullName: string; avatarUrl?: string | null }[]
+  >([]);
 
   useEffect(() => {
     if (room?.id && workspace?.id)
@@ -53,18 +55,20 @@ export default function RoomWorkspace() {
   useEffect(() => {
     if (!project?.id || demo) {
       setProjectRole(null);
-      setProjectMemberNames(members.map((m) => m.fullName));
+      setProjectMembers(
+        members.map((m) => ({ fullName: m.fullName, avatarUrl: m.avatarUrl })),
+      );
       return;
     }
 
     let cancelled = false;
-    const ownerNames = members
+    const baseMembers = members
       .filter(
         (m) =>
           m.role === "OWNER" ||
           (project.createdByName && m.fullName === project.createdByName),
       )
-      .map((m) => m.fullName);
+      .map((m) => ({ fullName: m.fullName, avatarUrl: m.avatarUrl }));
 
     (async () => {
       try {
@@ -81,20 +85,24 @@ export default function RoomWorkspace() {
           userId?: string;
           email?: string;
           fullName?: string;
+          avatarUrl?: string | null;
           role?: string;
         }> = await res.json();
 
-        const names = [...ownerNames];
+        const merged = [...baseMembers];
         for (const item of list) {
           const matched = members.find(
             (wm) =>
               (item.userId && wm.userId === item.userId) ||
               (item.email && wm.email === item.email),
           );
-          const name = matched?.fullName || item.fullName;
-          if (name && !names.includes(name)) names.push(name);
+          const fullName = matched?.fullName || item.fullName;
+          const avatarUrl = matched?.avatarUrl || item.avatarUrl || undefined;
+          if (fullName && !merged.some((p) => p.fullName === fullName)) {
+            merged.push({ fullName, avatarUrl });
+          }
         }
-        setProjectMemberNames(names);
+        setProjectMembers(merged);
 
         const me = list.find(
           (item) =>
@@ -108,7 +116,7 @@ export default function RoomWorkspace() {
           setProjectRole(null);
         }
       } catch {
-        setProjectMemberNames(ownerNames);
+        setProjectMembers(baseMembers);
       }
     })();
 
@@ -162,10 +170,13 @@ export default function RoomWorkspace() {
         </div>
         <div className="room-context-members">
           <Avatars
-            names={
-              projectMemberNames.length
-                ? projectMemberNames
-                : members.map((m) => m.fullName)
+            items={
+              projectMembers.length
+                ? projectMembers
+                : members.map((m) => ({
+                    fullName: m.fullName,
+                    avatarUrl: m.avatarUrl,
+                  }))
             }
           />
           <RoleBadge role={effectiveRole} />

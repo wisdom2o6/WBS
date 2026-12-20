@@ -18,6 +18,7 @@ import {
 import { Icon } from "../../components/Icon";
 import { ProtectedImage } from "../../components/ProtectedImage";
 import { ChatSummaryDialog } from "../../components/ChatSummaryDialog";
+import { ChatTaskSuggestionsDialog } from "../../components/ChatTaskSuggestionsDialog";
 import { StatusIndicator } from "../../components/patterns";
 import { errorMessage } from "../../services/workspace";
 import { isProtectedUpload, openProtectedFile } from "../../utils/protectedFiles";
@@ -115,7 +116,7 @@ export function ChatPanel({
   role,
 }: ChatPanelProps) {
   const { roomId } = useParams<{ roomId: string }>();
-  const { demo, members, can } = useWorkspace();
+  const { demo, members, can, setTasks } = useWorkspace();
   const { user, token } = useAuth();
   const username = demo ? "alex" : user?.username;
   const displayName = demo ? "Alex" : user?.fullName || user?.username;
@@ -132,6 +133,7 @@ export function ChatPanel({
   const [deletingTarget, setDeletingTarget] = useState<ChatMessage | null>(null);
   const [showPins, setShowPins] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+  const [showTaskSuggestions, setShowTaskSuggestions] = useState(false);
   const [mention, setMention] = useState(false);
   const [attachment, setAttachment] = useState<ChatMessage["attachment"]>();
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -596,6 +598,15 @@ export function ChatPanel({
             </span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {canPost && (
+              <Button
+                variant="secondary"
+                icon="check"
+                onClick={() => setShowTaskSuggestions(true)}
+              >
+                Đề xuất task
+              </Button>
+            )}
             <Button
               variant="secondary"
               icon="sparkles"
@@ -1148,6 +1159,24 @@ export function ChatPanel({
           demo={demo}
           loadedMessages={messages}
           onClose={() => setShowSummary(false)}
+        />
+      )}
+      {showTaskSuggestions && (
+        <ChatTaskSuggestionsDialog
+          apiBase={API_ENDPOINT}
+          roomId={roomId}
+          token={token}
+          demo={demo}
+          myUserId={myUserId}
+          loadedMessages={messages}
+          onTasksCreated={(created) =>
+            setTasks((prev) => {
+              const existingIds = new Set(prev.map((t) => t.id));
+              const fresh = created.filter((t) => !existingIds.has(t.id));
+              return fresh.length ? [...fresh, ...prev] : prev;
+            })
+          }
+          onClose={() => setShowTaskSuggestions(false)}
         />
       )}
     </div>

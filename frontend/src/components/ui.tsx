@@ -150,6 +150,41 @@ export function Logo({ compact = false }: { compact?: boolean }) {
     </span>
   );
 }
+export function resolveAvatarUrl(
+  name: string | undefined | null,
+  members: Array<{
+    fullName?: string;
+    username?: string;
+    email?: string;
+    avatarUrl?: string | null;
+  }>,
+  currentUser?: {
+    fullName?: string;
+    username?: string;
+    email?: string;
+    avatarUrl?: string | null;
+  } | null,
+): string | undefined {
+  const key = (name || "").trim().toLowerCase();
+  if (!key) return undefined;
+  const matched = members.find(
+    (m) =>
+      m.fullName?.trim().toLowerCase() === key ||
+      m.username?.trim().toLowerCase() === key ||
+      m.email?.trim().toLowerCase() === key,
+  );
+  if (matched?.avatarUrl?.trim()) return matched.avatarUrl.trim();
+  if (
+    currentUser?.avatarUrl?.trim() &&
+    (key === "you" ||
+      currentUser.fullName?.trim().toLowerCase() === key ||
+      currentUser.username?.trim().toLowerCase() === key ||
+      currentUser.email?.trim().toLowerCase() === key)
+  ) {
+    return currentUser.avatarUrl.trim();
+  }
+  return undefined;
+}
 export function Avatar({
   name,
   tone = 0,
@@ -161,17 +196,31 @@ export function Avatar({
   size?: string;
   src?: string;
 }) {
+  const normalizedSrc = src?.trim() || "";
+  const [failedSrc, setFailedSrc] = useState("");
+  const showImage = Boolean(normalizedSrc) && failedSrc !== normalizedSrc;
+  const safeTone = Math.abs(tone) % 5;
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((n) => n[0])
+      .slice(0, 2)
+      .join("")
+      .toUpperCase() || "?";
   return (
-    <span className={`avatar avatar-${tone % 5} ${size}`} title={name}>
-      {src ? (
-        <img src={src} alt="" className="avatar-image" />
+    <span className={`avatar avatar-${safeTone} ${size}`} title={name}>
+      {showImage ? (
+        <img
+          src={normalizedSrc}
+          alt=""
+          className="avatar-image"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(normalizedSrc)}
+        />
       ) : (
-        name
-          .split(" ")
-          .map((n) => n[0])
-          .slice(0, 2)
-          .join("")
-          .toUpperCase()
+        initials
       )}
     </span>
   );

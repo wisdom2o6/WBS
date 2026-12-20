@@ -140,7 +140,7 @@ export function Presence({
   label,
   sample = false,
 }: {
-  people: { name: string; color?: string }[];
+  people: { name: string; color?: string; avatarUrl?: string | null }[];
   limit?: number;
   label?: string;
   sample?: boolean;
@@ -158,7 +158,12 @@ export function Presence({
             key={p.name}
             style={p.color ? { boxShadow: `0 0 0 2px ${p.color}` } : undefined}
           >
-            <Avatar name={p.name} tone={i + 1} size="small" />
+            <Avatar
+              name={p.name}
+              src={p.avatarUrl || undefined}
+              tone={i + 1}
+              size="small"
+            />
           </span>
         ))}
         {people.length > limit && (

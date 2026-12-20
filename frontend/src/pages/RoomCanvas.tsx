@@ -2507,11 +2507,14 @@ export const RoomCanvas: React.FC<{
           : undefined;
   const presence = demo
     ? [{ name: "Sarah Chen", color: "#2455d6" }]
-    : Object.values(cursors).map((c) => ({
-        name:
-          members.find((m) => m.username === c.username)?.fullName || c.username,
-        color: c.color,
-      }));
+    : Object.values(cursors).map((c) => {
+        const matched = members.find((m) => m.username === c.username);
+        return {
+          name: matched?.fullName || c.username,
+          color: c.color,
+          avatarUrl: matched?.avatarUrl || undefined,
+        };
+      });
   const hoverRect = (() => {
     if (
       !hoverId ||

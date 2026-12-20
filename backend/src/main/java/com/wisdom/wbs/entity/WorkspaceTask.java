@@ -63,6 +63,9 @@ public class WorkspaceTask {
     @Column(name = "completed_at")
     private Instant completedAt;
 
+    @Column(name = "source_key", length = 255)
+    private String sourceKey;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 

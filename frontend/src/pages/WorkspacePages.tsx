@@ -15,6 +15,7 @@ import {
   Notice,
   Select,
   Textarea,
+  resolveAvatarUrl,
   useToast,
 } from "../components/ui";
 import {
@@ -874,7 +875,13 @@ export function ProjectMembersModal({
   const { members, can } = useWorkspace();
   const toast = useToast();
   const [assigned, setAssigned] = useState<
-    { userId: string; fullName: string; email: string; role?: string }[]
+    {
+      userId: string;
+      fullName: string;
+      email: string;
+      avatarUrl?: string | null;
+      role?: string;
+    }[]
   >([]);
   const [selectedUserId, setSelectedUserId] = useState("");
   const [selectedRole, setSelectedRole] = useState<"MEMBER" | "VIEWER">(
@@ -886,7 +893,13 @@ export function ProjectMembersModal({
   const loadAssigned = async () => {
     try {
       const list = await projectMemberRequest<
-        { userId: string; fullName: string; email: string; role?: string }[]
+        {
+          userId: string;
+          fullName: string;
+          email: string;
+          avatarUrl?: string | null;
+          role?: string;
+        }[]
       >(`/api/v1/projects/${projectId}/members`);
       setAssigned(list);
     } catch (err) {
@@ -978,7 +991,11 @@ export function ProjectMembersModal({
               {assigned.map((a, i) => (
                 <div className="task-row" key={a.userId}>
                   <div className="member-name">
-                    <Avatar name={a.fullName} tone={i} />
+                    <Avatar
+                      name={a.fullName}
+                      src={a.avatarUrl || undefined}
+                      tone={i}
+                    />
                     <span>
                       <strong>{a.fullName}</strong>
                       <small>{a.email}</small>
@@ -1824,7 +1841,8 @@ export function Notifications() {
 }
 
 export function ActivityFeed() {
-  const { activity, demo, base } = useWorkspace();
+  const { activity, demo, base, members } = useWorkspace();
+  const { user } = useAuth();
   const [query, setQuery] = useState("");
   return (
     <div className="page">
@@ -1861,7 +1879,11 @@ export function ActivityFeed() {
           )
           .map((a, i) => (
             <Link key={a.id} to={`${base}${a.path}`}>
-              <Avatar name={a.actor} tone={i} />
+              <Avatar
+                name={a.actor}
+                src={resolveAvatarUrl(a.actor, members, user)}
+                tone={i}
+              />
               <div>
                 <strong>{a.actor}</strong> {a.action} <b>{a.target}</b>
                 <small>{a.time}</small>
