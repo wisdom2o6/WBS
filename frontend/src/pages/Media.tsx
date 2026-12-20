@@ -17,12 +17,14 @@ import {
   useToast,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { ProtectedImage } from "../components/ProtectedImage";
 import {
   PermissionNote,
   PlannedBadge,
   SearchField,
 } from "../components/patterns";
 import { errorMessage, workspaceService } from "../services/workspace";
+import { fetchFileBlob } from "../utils/protectedFiles";
 import type { Asset } from "../types/workspace";
 
 type Category = "image" | "document" | "video" | "other";
@@ -252,9 +254,7 @@ export default function Media({ roomId }: { roomId?: string }) {
 
   const download = async (asset: Asset) => {
     try {
-      const response = await fetch(asset.url);
-      if (!response.ok) throw new Error("Download failed.");
-      const url = URL.createObjectURL(await response.blob());
+      const url = URL.createObjectURL(await fetchFileBlob(asset.url, token));
       const a = document.createElement("a");
       a.href = url;
       a.download = asset.name;
@@ -537,7 +537,7 @@ export default function Media({ roomId }: { roomId?: string }) {
               aria-label={`Preview ${asset.name}`}
             >
               {asset.type.startsWith("image/") ? (
-                <img src={asset.url} alt={asset.name} loading="lazy" />
+                <ProtectedImage src={asset.url} alt={asset.name} loading="lazy" />
               ) : (
                 <Icon
                   name={category(asset) === "video" ? "video" : "file"}
@@ -600,7 +600,7 @@ export default function Media({ roomId }: { roomId?: string }) {
         <Modal title={preview.name} onClose={() => setPreview(null)} wide>
           <div className="asset-modal-preview">
             {preview.type.startsWith("image/") ? (
-              <img src={preview.url} alt={preview.name} />
+              <ProtectedImage src={preview.url} alt={preview.name} />
             ) : (
               <Icon name="file" size={64} />
             )}
@@ -714,7 +714,7 @@ export default function Media({ roomId }: { roomId?: string }) {
             }}
           >
             <div className="insert-preview">
-              <img src={inserting.asset.url} alt="" />
+              <ProtectedImage src={inserting.asset.url} alt="" />
               <span>
                 <strong>{inserting.asset.name}</strong>
                 <small>{formatSize(inserting.asset.size)}</small>

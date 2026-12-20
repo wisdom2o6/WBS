@@ -1,11 +1,8 @@
 package com.wisdom.wbs.controller;
 
 import com.wisdom.wbs.dto.*;
-import com.wisdom.wbs.entity.User;
-import com.wisdom.wbs.repository.UserRepository;
 import com.wisdom.wbs.service.RoomChatService;
-import com.wisdom.wbs.service.RoomService;
-import com.wisdom.wbs.repository.RoomDocumentRepository;
+import com.wisdom.wbs.security.RoomPermissionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
@@ -16,7 +13,6 @@ import org.springframework.stereotype.Controller;
 
 import java.security.Principal;
 import java.time.Instant;
-import java.util.Optional;
 import java.util.UUID;
 
 @Slf4j
@@ -25,9 +21,7 @@ import java.util.UUID;
 public class RoomRealtimeController {
 
     private final RoomChatService roomChatService;
-    private final RoomDocumentRepository roomDocumentRepository;
-    private final RoomService roomService;
-    private final UserRepository userRepository;
+    private final RoomPermissionService roomPermissionService;
 
     @MessageMapping("/room/{roomId}/canvas.update")
     @SendTo("/topic/room/{roomId}/canvas")
@@ -35,6 +29,8 @@ public class RoomRealtimeController {
             @DestinationVariable UUID roomId,
             @Payload CanvasUpdateDTO updatePayload,
             Principal principal) {
+        requirePrincipal(principal);
+        roomPermissionService.assertCanEdit(roomId, principal.getName());
         
         if (updatePayload.getTimestamp() == null) {
             updatePayload.setTimestamp(System.currentTimeMillis());
@@ -48,10 +44,9 @@ public class RoomRealtimeController {
             @DestinationVariable UUID roomId,
             @Payload PresencePayload presence,
             Principal principal) {
-        
-        if (principal != null) {
-            presence.setUserId(principal.getName());
-        }
+        requirePrincipal(principal);
+        roomPermissionService.assertCanRead(roomId, principal.getName());
+        presence.setUserId(principal.getName());
         return presence;
     }
 
@@ -61,6 +56,8 @@ public class RoomRealtimeController {
             @DestinationVariable UUID roomId,
             @Payload ChatMessageDTO message,
             Principal principal) {
+        requirePrincipal(principal);
+        roomPermissionService.assertCanEdit(roomId, principal.getName());
         String text = message.getContent() != null ? message.getContent() : message.getMessage();
         ChatSendRequest req = new ChatSendRequest();
         req.setClientMessageId(message.getClientMessageId());
@@ -70,26 +67,14 @@ public class RoomRealtimeController {
         req.setEncryptionMode(message.getEncryptionMode());
         req.setKeyVersion(message.getKeyVersion());
 
-        String identifier = principal != null ? principal.getName()
-                : (message.getSenderName() != null ? message.getSenderName() : "Wisdom");
+        String identifier = principal.getName();
         return roomChatService.saveMessageOnly(roomId, req, identifier);
     }
 
-    private Optional<User> findUser(String identifier) {
-        if (identifier == null || identifier.isBlank()) return Optional.empty();
-
-        // 1. Tìm theo UUID
-        try {
-            UUID uuid = UUID.fromString(identifier);
-            Optional<User> byId = userRepository.findById(uuid);
-            if (byId.isPresent()) return byId;
-        } catch (IllegalArgumentException ignored) {}
-
-        // 2. Tìm theo Email
-        Optional<User> byEmail = userRepository.findByEmail(identifier);
-        if (byEmail.isPresent()) return byEmail;
-
-        // 3. Tìm theo Username
-        return userRepository.findByUsername(identifier);
+    private void requirePrincipal(Principal principal) {
+        if (principal == null) {
+            throw new org.springframework.security.access.AccessDeniedException("Authentication is required.");
+        }
     }
+
 }

@@ -13,5 +13,6 @@ public class WorkspaceMemberResponse {
     private String username;
     private String fullName;
     private String email;
+    private String avatarUrl;
     private UserRole role;
 }

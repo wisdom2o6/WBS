@@ -4,11 +4,13 @@ import com.wisdom.wbs.dto.*;
 import com.wisdom.wbs.entity.UserRole;
 import com.wisdom.wbs.service.CanvasPersistenceService;
 import com.wisdom.wbs.service.WorkspaceService;
+import com.wisdom.wbs.security.RoomPermissionService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -22,6 +24,7 @@ public class WorkspaceController {
 
     private final WorkspaceService workspaceService;
     private final CanvasPersistenceService canvasPersistenceService;
+    private final RoomPermissionService roomPermissionService;
 
     // WORKSPACES
     @PostMapping("/workspaces")
@@ -73,49 +76,53 @@ public class WorkspaceController {
     }
 
     @GetMapping("/rooms/{roomId}/canvas")
-    public ResponseEntity<List<Object>> getRoomCanvas(@PathVariable UUID roomId) {
+    public ResponseEntity<List<Object>> getRoomCanvas(@PathVariable UUID roomId, Authentication authentication) {
+        roomPermissionService.assertCanRead(roomId, authentication.getName());
         return ResponseEntity.ok(canvasPersistenceService.getRoomCanvasShapes(roomId));
     }
 
     // UPDATE Workspace
     @PutMapping("/workspaces/{id}")
-    public ResponseEntity<?> updateWorkspace(@PathVariable UUID id, @RequestBody Map<String, String> body) {
-        workspaceService.updateWorkspace(id, body.get("name"), body.get("description"));
+    public ResponseEntity<?> updateWorkspace(@PathVariable UUID id, @RequestBody Map<String, String> body,
+                                             Authentication authentication) {
+        workspaceService.updateWorkspace(id, body.get("name"), body.get("description"), authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Cập nhật Workspace thành công"));
     }
 
     // DELETE Workspace
     @DeleteMapping("/workspaces/{id}")
-    public ResponseEntity<?> deleteWorkspace(@PathVariable UUID id) {
-        workspaceService.deleteWorkspace(id);
+    public ResponseEntity<?> deleteWorkspace(@PathVariable UUID id, Authentication authentication) {
+        workspaceService.deleteWorkspace(id, authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Xóa Workspace thành công"));
     }
 
     // UPDATE Project
     @PutMapping("/projects/{id}")
-    public ResponseEntity<?> updateProject(@PathVariable UUID id, @RequestBody Map<String, String> body) {
-        workspaceService.updateProject(id, body.get("name"));
+    public ResponseEntity<?> updateProject(@PathVariable UUID id, @RequestBody Map<String, String> body,
+                                           Authentication authentication) {
+        workspaceService.updateProject(id, body.get("name"), authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Cập nhật Project thành công"));
     }
 
     // DELETE Project
     @DeleteMapping("/projects/{id}")
-    public ResponseEntity<?> deleteProject(@PathVariable UUID id) {
-        workspaceService.deleteProject(id);
+    public ResponseEntity<?> deleteProject(@PathVariable UUID id, Authentication authentication) {
+        workspaceService.deleteProject(id, authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Xóa Project thành công"));
     }
 
     // UPDATE Room
     @PutMapping("/rooms/{id}")
-    public ResponseEntity<?> updateRoom(@PathVariable UUID id, @RequestBody Map<String, String> body) {
-        workspaceService.updateRoom(id, body.get("name"));
+    public ResponseEntity<?> updateRoom(@PathVariable UUID id, @RequestBody Map<String, String> body,
+                                        Authentication authentication) {
+        workspaceService.updateRoom(id, body.get("name"), authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Cập nhật Room thành công"));
     }
 
     // DELETE Room
     @DeleteMapping("/rooms/{id}")
-    public ResponseEntity<?> deleteRoom(@PathVariable UUID id) {
-        workspaceService.deleteRoom(id);
+    public ResponseEntity<?> deleteRoom(@PathVariable UUID id, Authentication authentication) {
+        workspaceService.deleteRoom(id, authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Xóa Room thành công"));
     }
 

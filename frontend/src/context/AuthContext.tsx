@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useState } from "react";
 
 export interface User {
   userId?: string;
@@ -6,12 +6,15 @@ export interface User {
   username: string;
   email: string;
   fullName?: string;
+  avatarUrl?: string;
+  authProvider?: "LOCAL" | "GOOGLE" | "LOCAL_GOOGLE" | "LEGACY";
 }
 
 interface AuthContextType {
   user: User | null;
   token: string | null;
   login: (token: string, user: User, remember?: boolean) => void;
+  updateUser: (user: User) => void;
   logout: () => void;
 }
 
@@ -58,8 +61,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setUser(null);
   };
 
+  const updateUser = useCallback((userData: User) => {
+    const savedToken =
+      localStorage.getItem("accessToken") ||
+      sessionStorage.getItem("accessToken");
+    const storage = localStorage.getItem("accessToken")
+      ? localStorage
+      : sessionStorage;
+    if (savedToken) storage.setItem("userInfo", JSON.stringify(userData));
+    setUser(userData);
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, token, login, logout }}>
+    <AuthContext.Provider value={{ user, token, login, updateUser, logout }}>
       {children}
     </AuthContext.Provider>
   );

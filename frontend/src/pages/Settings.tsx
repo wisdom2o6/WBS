@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useWorkspace } from "../context/WorkspaceContext";
@@ -16,6 +16,7 @@ import {
 import { Icon } from "../components/Icon";
 import { PermissionNote, RoleBadge } from "../components/patterns";
 import { errorMessage } from "../services/workspace";
+import { profileService, type UserProfile } from "../services/profile";
 import {
   readCanvasPrefs,
   writeCanvasPrefs,
@@ -27,7 +28,7 @@ export default function Settings() {
 }
 
 function SettingsForm() {
-  const { user, logout } = useAuth();
+  const { user, logout, updateUser } = useAuth();
   const { workspace, update, remove, demo, base, can, role } = useWorkspace();
   const canManage = can.manageWorkspace;
   const [params, setParams] = useSearchParams();
@@ -37,8 +38,19 @@ function SettingsForm() {
   const [name, setName] = useState(workspace?.name || "");
   const [description, setDescription] = useState(workspace?.description || "");
   const [fullName, setFullName] = useState(
-    demo ? "Alex Morgan" : user?.fullName || "",
+    user?.fullName || "",
   );
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(!demo);
+  const [profileError, setProfileError] = useState("");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarConfirm, setAvatarConfirm] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const avatarInput = useRef<HTMLInputElement>(null);
   const [theme, setTheme] = useState(
     localStorage.getItem("wbs:theme") || "light",
   );
@@ -46,6 +58,27 @@ function SettingsForm() {
   const [deleting, setDeleting] = useState(false);
   const toast = useToast();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (demo) return;
+    let active = true;
+    profileService.get()
+      .then((data) => {
+        if (!active) return;
+        setProfile(data);
+        setFullName(data.fullName || "");
+        updateUser(data);
+      })
+      .catch((err) => {
+        if (active) setProfileError(errorMessage(err));
+      })
+      .finally(() => {
+        if (active) setProfileLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [demo, updateUser]);
 
   return (
     <div className="page settings-page">
@@ -87,28 +120,45 @@ function SettingsForm() {
               <Heading>Personal information</Heading>
               <p className="muted">The details that make this space yours.</p>
               <div className="account-avatar">
-                <Avatar name={fullName || "You"} />
+                <Avatar name={fullName || "You"} src={profile?.avatarUrl || user?.avatarUrl} />
                 <div>
                   <strong>{fullName}</strong>
                   <small>{demo ? "Demo account" : user?.email}</small>
                 </div>
               </div>
+              {profileError && <Notice tone="error">{profileError}</Notice>}
+              {profileLoading && <Notice>Loading your account profile…</Notice>}
               <form
                 className="form-stack"
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  toast("Sample account label updated locally.");
+                  if (demo || !fullName.trim()) return;
+                  setProfileBusy(true);
+                  setProfileError("");
+                  try {
+                    const updated = await profileService.update(fullName.trim());
+                    setProfile(updated);
+                    setFullName(updated.fullName || "");
+                    updateUser(updated);
+                    toast("Display name updated.");
+                  } catch (err) {
+                    setProfileError(errorMessage(err));
+                    toast(errorMessage(err), true);
+                  } finally {
+                    setProfileBusy(false);
+                  }
                 }}
               >
                 {demo && (
                   <Notice>
-                    Demo profile fields can be explored locally. No account data
-                    is changed on a server.
+                    This sample profile is read-only. Sign in to change account details.
                   </Notice>
                 )}
                 <Field label="Full name">
                   <Input
-                    disabled={!demo}
+                    disabled={demo || profileLoading || profileBusy}
+                    required
+                    maxLength={100}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                   />
@@ -116,22 +166,63 @@ function SettingsForm() {
                 <Field label="Username">
                   <Input
                     readOnly
-                    value={demo ? "alexmorgan" : user?.username || ""}
+                    value={demo ? "—" : user?.username || ""}
                   />
                 </Field>
                 <Field label="Email">
                   <Input
                     readOnly
-                    value={
-                      demo ? "alex@studionorth.example" : user?.email || ""
-                    }
+                    value={demo ? "—" : user?.email || ""}
                   />
                 </Field>
-                {demo && (
-                  <Button type="submit" variant="primary">
-                    Update demo label
+                <input
+                  ref={avatarInput}
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  hidden
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file || demo) return;
+                    setAvatarBusy(true);
+                    setProfileError("");
+                    try {
+                      const updated = await profileService.uploadAvatar(file);
+                      setProfile(updated);
+                      updateUser(updated);
+                      toast("Avatar updated.");
+                    } catch (err) {
+                      setProfileError(errorMessage(err));
+                      toast(errorMessage(err), true);
+                    } finally {
+                      setAvatarBusy(false);
+                    }
+                  }}
+                />
+                <div className="modal-actions">
+                  <Button
+                    type="button"
+                    disabled={demo || profileLoading || avatarBusy}
+                    loading={avatarBusy}
+                    onClick={() => avatarInput.current?.click()}
+                  >
+                    {avatarBusy ? "Uploading avatar…" : "Change avatar"}
                   </Button>
-                )}
+                  {(profile?.avatarUrl || user?.avatarUrl) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={demo || avatarBusy}
+                      onClick={() => setAvatarConfirm(true)}
+                    >
+                      Remove avatar
+                    </Button>
+                  )}
+                  <Button type="submit" variant="primary" loading={profileBusy}
+                    disabled={demo || profileLoading || !fullName.trim()}>
+                    {profileBusy ? "Saving…" : "Save profile"}
+                  </Button>
+                </div>
               </form>
             </>
           )}
@@ -249,9 +340,69 @@ function SettingsForm() {
                   <p>
                     {demo
                       ? "Demo session · Not authenticated"
-                      : "Signed in via Google OAuth 2.0."}
+                      : profile?.authProvider === "GOOGLE"
+                        ? "Google sign-in · No local password is set."
+                        : profile?.authProvider === "LOCAL_GOOGLE"
+                          ? "Password sign-in with Google sign-in enabled."
+                          : "Password sign-in."}
                   </p>
                 </div>
+              </div>
+              <div className="settings-section">
+                <Heading level={3}>Change password</Heading>
+                {profileLoading ? (
+                  <Notice>Loading password settings…</Notice>
+                ) : profile?.hasPassword ? (
+                  <form
+                    className="form-stack"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (newPassword !== confirmPassword) {
+                        toast("New passwords do not match.", true);
+                        return;
+                      }
+                      setPasswordBusy(true);
+                      setProfileError("");
+                      try {
+                        await profileService.changePassword(currentPassword, newPassword);
+                        setCurrentPassword("");
+                        setNewPassword("");
+                        setConfirmPassword("");
+                        toast("Password changed.");
+                      } catch (err) {
+                        setProfileError(errorMessage(err));
+                        toast(errorMessage(err), true);
+                      } finally {
+                        setPasswordBusy(false);
+                      }
+                    }}
+                  >
+                    {profileError && <Notice tone="error">{profileError}</Notice>}
+                    <Field label="Current password">
+                      <Input type="password" autoComplete="current-password"
+                        value={currentPassword} required
+                        onChange={(e) => setCurrentPassword(e.target.value)} />
+                    </Field>
+                    <Field label="New password" hint="Use at least 8 characters.">
+                      <Input type="password" autoComplete="new-password"
+                        value={newPassword} required minLength={8} maxLength={128}
+                        onChange={(e) => setNewPassword(e.target.value)} />
+                    </Field>
+                    <Field label="Confirm new password">
+                      <Input type="password" autoComplete="new-password"
+                        value={confirmPassword} required minLength={8} maxLength={128}
+                        onChange={(e) => setConfirmPassword(e.target.value)} />
+                    </Field>
+                    <Button type="submit" variant="primary" loading={passwordBusy}
+                      disabled={passwordBusy || !currentPassword || !newPassword || !confirmPassword}>
+                      {passwordBusy ? "Changing password…" : "Change password"}
+                    </Button>
+                  </form>
+                ) : (
+                  <Notice>
+                    This account has no local password. Continue signing in with Google. A password can only be set after the account has a verified local sign-in method.
+                  </Notice>
+                )}
               </div>
               <div className="security-item">
                 <Icon name="panel" />
@@ -371,6 +522,29 @@ function SettingsForm() {
               navigate(`${base}/workspace`);
             } catch (err) {
               toast(errorMessage(err), true);
+            }
+          }}
+        />
+      )}
+      {avatarConfirm && (
+        <Confirm
+          title="Remove your avatar?"
+          description="Your profile will use the default initials avatar. This change applies everywhere your account is shown."
+          confirmLabel="Remove avatar"
+          onClose={() => setAvatarConfirm(false)}
+          onConfirm={async () => {
+            setAvatarBusy(true);
+            try {
+              const updated = await profileService.deleteAvatar();
+              setProfile(updated);
+              updateUser(updated);
+              setAvatarConfirm(false);
+              toast("Avatar removed.");
+            } catch (err) {
+              setProfileError(errorMessage(err));
+              toast(errorMessage(err), true);
+            } finally {
+              setAvatarBusy(false);
             }
           }}
         />

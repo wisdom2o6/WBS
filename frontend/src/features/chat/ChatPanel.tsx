@@ -16,10 +16,12 @@ import {
   useToast,
 } from "../../components/ui";
 import { Icon } from "../../components/Icon";
+import { ProtectedImage } from "../../components/ProtectedImage";
 import {
   StatusIndicator,
 } from "../../components/patterns";
 import { errorMessage } from "../../services/workspace";
+import { isProtectedUpload, openProtectedFile } from "../../utils/protectedFiles";
 
 export interface ChatMessage {
   id?: string;
@@ -565,8 +567,15 @@ export function ChatPanel({
                           href={m.attachment.url}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={(event) => {
+                            if (!isProtectedUpload(m.attachment!.url)) return;
+                            event.preventDefault();
+                            void openProtectedFile(m.attachment!.url, token).catch((error) =>
+                              toast(errorMessage(error), true),
+                            );
+                          }}
                         >
-                          <img src={m.attachment.url} alt={m.attachment.name} />
+                          <ProtectedImage src={m.attachment.url} alt={m.attachment.name} />
                           <span>
                             <Icon name="image" size={12} />
                             {m.attachment.name}
@@ -577,6 +586,13 @@ export function ChatPanel({
                           className="message-attachment"
                           href={m.attachment.url}
                           download={m.attachment.name}
+                          onClick={(event) => {
+                            if (!isProtectedUpload(m.attachment!.url)) return;
+                            event.preventDefault();
+                            void openProtectedFile(m.attachment!.url, token, m.attachment!.name).catch((error) =>
+                              toast(errorMessage(error), true),
+                            );
+                          }}
                         >
                           <Icon name="paperclip" size={15} />
                           {m.attachment.name}
@@ -783,7 +799,7 @@ export function ChatPanel({
               {attachment && (
                 <div className="composer-attachment">
                   {attachment.type.startsWith("image/") ? (
-                    <img src={attachment.url} alt="" />
+                    <ProtectedImage src={attachment.url} alt="" />
                   ) : (
                     <span className="composer-file-icon">
                       <Icon name="file" size={18} />

@@ -24,7 +24,7 @@ public class CustomUserDetailsService implements UserDetailsService {
 
         return new org.springframework.security.core.userdetails.User(
                 user.getUsername(),
-                user.getPasswordHash(),
+                user.getPasswordHash() != null ? user.getPasswordHash() : "",
                 Collections.emptyList() // Danh sách Role/Authority hiện tại để trống, sẽ kiểm tra RBAC qua Workspace Member
         );
     }

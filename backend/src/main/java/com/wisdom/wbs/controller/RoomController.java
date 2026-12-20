@@ -20,6 +20,7 @@ public class RoomController {
     private final RoomService roomService;
 
     @GetMapping("/{roomId}/canvas")
+    @PreAuthorize("@roomSecurity.canRead(#roomId, authentication.name)")
     public ResponseEntity<?> getCanvasState(@PathVariable UUID roomId) {
         String snapshot = roomService.getCanvasSnapshot(roomId);
         return ResponseEntity.ok(Map.of("canvasState", snapshot));
@@ -36,6 +37,7 @@ public class RoomController {
     }
 
     @GetMapping("/{roomId}/messages")
+    @PreAuthorize("@roomSecurity.canRead(#roomId, authentication.name)")
     public ResponseEntity<List<ChatMessageDTO>> getRecentMessages(
             @PathVariable UUID roomId,
             @RequestParam(defaultValue = "50") int limit) {

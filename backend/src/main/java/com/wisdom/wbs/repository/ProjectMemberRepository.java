@@ -12,6 +12,7 @@ public interface ProjectMemberRepository extends JpaRepository<ProjectMember, Pr
     List<ProjectMember> findByIdProjectId(UUID projectId);
     List<ProjectMember> findByIdUserId(UUID userId);
     boolean existsByIdProjectIdAndIdUserId(UUID projectId, UUID userId);
+    long countByIdProjectIdAndRole(UUID projectId, com.wisdom.wbs.entity.UserRole role);
     Optional<ProjectMember> findByIdProjectIdAndIdUserId(UUID projectId, UUID userId);
     Optional<ProjectMember> findByProject_IdAndUser_Username(UUID projectId, String username);
 }

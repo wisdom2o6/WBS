@@ -51,9 +51,9 @@ public class CanvasRealtimeController {
     public void handleCursorEvent(@DestinationVariable String roomId,
                                   @Payload Map<String, Object> cursorData,
                                   Principal principal) {
-        if (principal != null) {
-            cursorData.put("username", principal.getName());
-        }
+        if (principal == null) throw new AccessDeniedException("Unauthenticated WebSocket session");
+        roomPermissionService.assertCanRead(UUID.fromString(roomId), principal.getName());
+        cursorData.put("username", principal.getName());
         // Explicitly cast to Object to resolve method ambiguity
         messagingTemplate.convertAndSend("/topic/room." + roomId + ".cursors", (Object) cursorData);
     }
@@ -62,9 +62,9 @@ public class CanvasRealtimeController {
     public void handleChatMessage(@DestinationVariable String roomId,
                                   @Payload ChatMessageEvent chatMessage,
                                   Principal principal) {
-        if (principal != null) {
-            chatMessage.setSenderUsername(principal.getName());
-        }
+        if (principal == null) throw new AccessDeniedException("Unauthenticated WebSocket session");
+        roomPermissionService.assertCanEdit(UUID.fromString(roomId), principal.getName());
+        chatMessage.setSenderUsername(principal.getName());
         chatMessage.setRoomId(roomId);
         chatMessage.setTimestamp(java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")));
 

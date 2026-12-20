@@ -2,9 +2,11 @@ package com.wisdom.wbs.controller;
 
 import com.wisdom.wbs.entity.*;
 import com.wisdom.wbs.repository.*;
+import com.wisdom.wbs.security.RoomPermissionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -22,7 +24,11 @@ public class ProjectMemberController {
     private final ProjectRepository projectRepository;
     private final ProjectMemberRepository projectMemberRepository;
     private final WorkspaceMemberRepository workspaceMemberRepository;
+    private final RoomRepository roomRepository;
+    private final RoomMemberRepository roomMemberRepository;
+    private final RoomKeyEnvelopeRepository roomKeyEnvelopeRepository;
     private final UserRepository userRepository;
+    private final SimpMessagingTemplate messagingTemplate;
 
     // 1. Lấy danh sách thành viên được phân công vào Project
     @GetMapping
@@ -45,7 +51,7 @@ public class ProjectMemberController {
             @RequestBody Map<String, Object> body,
             Authentication auth) {
         Project project = getProjectOrThrow(projectId);
-        requireWorkspaceOwner(project.getWorkspace().getId(), auth.getName());
+        requireProjectManager(project, auth.getName());
 
         User targetUser = resolveTargetUser(body);
         UUID workspaceId = project.getWorkspace().getId();
@@ -57,7 +63,10 @@ public class ProjectMemberController {
             );
         }
 
-        UserRole role = parseAssignableRole(body.get("role"));
+        UserRole role = parseRole(body.get("role"));
+        if (role == UserRole.OWNER && !isWorkspaceOwner(project.getWorkspace().getId(), auth.getName())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only workspace owners can grant project ownership.");
+        }
 
         ProjectMember member = projectMemberRepository
                 .findByIdProjectIdAndIdUserId(projectId, targetUser.getId())
@@ -70,6 +79,8 @@ public class ProjectMemberController {
 
         member.setRole(role);
         ProjectMember saved = projectMemberRepository.save(member);
+        syncInheritedRoomMemberships(project, saved);
+        notifyUser(targetUser, "access-changed", "project", projectId);
         return ResponseEntity.status(HttpStatus.CREATED).body(toMemberResponse(saved));
     }
 
@@ -81,7 +92,10 @@ public class ProjectMemberController {
             @RequestBody Map<String, Object> body,
             Authentication auth) {
         Project project = getProjectOrThrow(projectId);
-        requireWorkspaceOwner(project.getWorkspace().getId(), auth.getName());
+        requireProjectManager(project, auth.getName());
+        if (userId.equals(getCurrentUser(auth.getName()).getId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use the project leave endpoint for your own membership.");
+        }
 
         ProjectMember target = projectMemberRepository
                 .findByIdProjectIdAndIdUserId(projectId, userId)
@@ -89,13 +103,19 @@ public class ProjectMemberController {
                         HttpStatus.NOT_FOUND, "Thành viên chưa được phân công vào Project này"
                 ));
 
-        if (target.getRole() == UserRole.OWNER) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể đổi vai trò của OWNER");
+        UserRole newRole = parseRole(body.get("role"));
+        if (newRole == UserRole.OWNER && !isWorkspaceOwner(project.getWorkspace().getId(), auth.getName())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only workspace owners can grant project ownership.");
         }
-
-        UserRole newRole = parseAssignableRole(body.get("role"));
+        if (target.getRole() == UserRole.OWNER && newRole != UserRole.OWNER
+                && projectMemberRepository.countByIdProjectIdAndRole(projectId, UserRole.OWNER) <= 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Transfer project ownership before changing the last owner's role.");
+        }
         target.setRole(newRole);
-        return toMemberResponse(projectMemberRepository.save(target));
+        ProjectMember saved = projectMemberRepository.save(target);
+        syncInheritedRoomMemberships(project, saved);
+        notifyUser(target.getUser(), "access-changed", "project", projectId);
+        return toMemberResponse(saved);
     }
 
     // 4. Hủy phân công thành viên khỏi Project
@@ -105,7 +125,7 @@ public class ProjectMemberController {
             @PathVariable UUID userId,
             Authentication auth) {
         Project project = getProjectOrThrow(projectId);
-        requireWorkspaceOwner(project.getWorkspace().getId(), auth.getName());
+        requireProjectManager(project, auth.getName());
 
         ProjectMember target = projectMemberRepository
                 .findByIdProjectIdAndIdUserId(projectId, userId)
@@ -113,11 +133,30 @@ public class ProjectMemberController {
                         HttpStatus.NOT_FOUND, "Thành viên chưa được phân công vào Project này"
                 ));
 
-        if (target.getRole() == UserRole.OWNER) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể hủy phân công OWNER");
+        if (target.getRole() == UserRole.OWNER
+                && projectMemberRepository.countByIdProjectIdAndRole(projectId, UserRole.OWNER) <= 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Transfer project ownership before removing the last owner.");
         }
 
+        removeInheritedRoomMemberships(project, target.getUser().getId());
         projectMemberRepository.delete(target);
+        notifyUser(target.getUser(), "access-changed", "project", projectId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/me")
+    public ResponseEntity<Void> leaveProject(@PathVariable UUID projectId, Authentication auth) {
+        Project project = getProjectOrThrow(projectId);
+        User user = getCurrentUser(auth.getName());
+        ProjectMember target = projectMemberRepository.findByIdProjectIdAndIdUserId(projectId, user.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "You are not assigned to this project."));
+        if (target.getRole() == UserRole.OWNER
+                && projectMemberRepository.countByIdProjectIdAndRole(projectId, UserRole.OWNER) <= 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Transfer project ownership before leaving as the last owner.");
+        }
+        removeInheritedRoomMemberships(project, user.getId());
+        projectMemberRepository.delete(target);
+        notifyUser(user, "access-revoked", "project", projectId);
         return ResponseEntity.noContent().build();
     }
 
@@ -147,14 +186,25 @@ public class ProjectMemberController {
         }
     }
 
-    private void requireWorkspaceOwner(UUID workspaceId, String principalName) {
+    private boolean isWorkspaceOwner(UUID workspaceId, String principalName) {
         User user = getCurrentUser(principalName);
-        WorkspaceMember member = workspaceMemberRepository
+        return workspaceMemberRepository
                 .findByIdWorkspaceIdAndIdUserId(workspaceId, user.getId())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không thuộc workspace này"));
+                .map(member -> member.getRole() == UserRole.OWNER)
+                .orElse(false);
+    }
 
-        if (member.getRole() != UserRole.OWNER) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ OWNER mới có quyền phân công Project");
+    private void requireProjectManager(Project project, String principalName) {
+        User user = getCurrentUser(principalName);
+        WorkspaceMember workspaceMember = workspaceMemberRepository
+                .findByIdWorkspaceIdAndIdUserId(project.getWorkspace().getId(), user.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "You are not a workspace member."));
+        boolean isProjectOwner = projectMemberRepository
+                .findByIdProjectIdAndIdUserId(project.getId(), user.getId())
+                .map(member -> member.getRole() == UserRole.OWNER)
+                .orElse(false);
+        if (workspaceMember.getRole() != UserRole.OWNER && !isProjectOwner) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Project owner permission is required.");
         }
     }
 
@@ -179,19 +229,41 @@ public class ProjectMemberController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy email: " + email));
     }
 
-    private UserRole parseAssignableRole(Object rawRole) {
-        String roleStr = (rawRole != null && !rawRole.toString().isBlank())
-                ? rawRole.toString().trim().toUpperCase()
-                : "MEMBER";
+    private UserRole parseRole(Object rawRole) {
         try {
-            UserRole role = UserRole.valueOf(roleStr);
-            if (role == UserRole.OWNER) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể gán quyền OWNER trong Project");
-            }
-            return role;
+            return UserRole.valueOf(Objects.toString(rawRole, "MEMBER").trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            return UserRole.MEMBER;
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Role must be OWNER, MEMBER or VIEWER.");
         }
+    }
+
+    private void syncInheritedRoomMemberships(Project project, ProjectMember member) {
+        roomRepository.findByProjectId(project.getId()).forEach(room -> {
+            RoomMemberId id = new RoomMemberId(room.getId(), member.getUser().getId());
+            RoomMember roomMember = roomMemberRepository.findById(id).orElseGet(() -> RoomMember.builder()
+                    .id(id).room(room).user(member.getUser()).source("PROJECT").build());
+            if ("PROJECT".equals(roomMember.getSource())) {
+                roomMember.setRole(member.getRole());
+                roomMember.setBlocked(false);
+                roomMemberRepository.save(roomMember);
+            }
+        });
+    }
+
+    private void removeInheritedRoomMemberships(Project project, UUID userId) {
+        List<UUID> roomIds = roomRepository.findByProjectId(project.getId()).stream().map(Room::getId).toList();
+        roomMemberRepository.deleteAll(roomMemberRepository.findByIdUserId(userId).stream()
+                .filter(member -> roomIds.contains(member.getRoom().getId()))
+                .filter(member -> "PROJECT".equals(member.getSource()))
+                .toList());
+        roomKeyEnvelopeRepository.deleteAll(roomKeyEnvelopeRepository.findByIdUserId(userId).stream()
+                .filter(envelope -> roomIds.contains(envelope.getId().getRoomId()))
+                .toList());
+    }
+
+    private void notifyUser(User user, String event, String scope, UUID id) {
+        messagingTemplate.convertAndSendToUser(user.getUsername(), "/queue/access-revoked",
+                Map.of("event", event, "scope", scope, "resourceId", id.toString()));
     }
 
     private Map<String, Object> toMemberResponse(ProjectMember m) {
@@ -199,6 +271,7 @@ public class ProjectMemberController {
         map.put("userId", m.getUser().getId());
         map.put("email", m.getUser().getEmail());
         map.put("fullName", m.getUser().getFullName());
+        map.put("avatarUrl", m.getUser().getAvatarUrl());
         map.put("role", m.getRole().name());
         map.put("assignedAt", m.getAssignedAt() != null ? m.getAssignedAt().toString() : null);
         return map;

@@ -154,19 +154,25 @@ export function Avatar({
   name,
   tone = 0,
   size = "",
+  src,
 }: {
   name: string;
   tone?: number;
   size?: string;
+  src?: string;
 }) {
   return (
     <span className={`avatar avatar-${tone % 5} ${size}`} title={name}>
-      {name
-        .split(" ")
-        .map((n) => n[0])
-        .slice(0, 2)
-        .join("")
-        .toUpperCase()}
+      {src ? (
+        <img src={src} alt="" className="avatar-image" />
+      ) : (
+        name
+          .split(" ")
+          .map((n) => n[0])
+          .slice(0, 2)
+          .join("")
+          .toUpperCase()
+      )}
     </span>
   );
 }

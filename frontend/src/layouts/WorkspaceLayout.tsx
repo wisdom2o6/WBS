@@ -291,7 +291,7 @@ export function WorkspaceLayout() {
           <Dropdown
             label={
               <>
-                <Avatar name={displayName} />
+                <Avatar name={displayName} src={user?.avatarUrl} />
                 <span className="profile-name">
                   <strong>{displayName}</strong>
                   <small>{demo ? "Demo account" : user?.email}</small>
@@ -433,7 +433,7 @@ export function WorkspaceLayout() {
               </Link>
             </Dropdown>
             <div className="topbar-divider" />
-            <Dropdown label={<Avatar name={displayName} size="small" />}>
+            <Dropdown             label={<Avatar name={displayName} size="small" src={user?.avatarUrl} />}>
               <Button
                 variant="ghost"
                 onClick={() => navigate(`${base}/settings`)}

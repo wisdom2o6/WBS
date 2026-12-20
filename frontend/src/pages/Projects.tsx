@@ -6,6 +6,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { useWorkspace } from "../context/WorkspaceContext";
+import { useAuth } from "../context/AuthContext";
 import {
   Avatar,
   Avatars,
@@ -431,6 +432,7 @@ export function ProjectDetail() {
     role,
     demo,
   } = useWorkspace();
+  const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const project = workspace?.projects.find((p) => p.id === projectId);
   const { projectMembers, reloadMembers } = useProjectMembers(
@@ -438,6 +440,12 @@ export function ProjectDetail() {
     members,
     demo,
   );
+  const canManageProject =
+    can.manageMembers ||
+    projectMembers.some(
+      (member) =>
+        member.userId === (user?.userId || user?.id) && member.role === "OWNER",
+    );
   const tab = params.get("tab") || "Rooms";
   const setTab = (t: string) => setParams(t === "Rooms" ? {} : { tab: t });
   const [create, setCreate] = useState(false);
@@ -445,7 +453,7 @@ export function ProjectDetail() {
   const [sort, setSort] = useState("activity");
   const [assigningId, setAssigningId] = useState<string | null>(null);
   const [selectedRoles, setSelectedRoles] = useState<
-    Record<string, "MEMBER" | "VIEWER">
+    Record<string, "OWNER" | "MEMBER" | "VIEWER">
   >({});
   const navigate = useNavigate();
   const toast = useToast();
@@ -492,7 +500,7 @@ export function ProjectDetail() {
       if (!res.ok) throw new Error("Không thể phân công thành viên vào Project.");
       await reloadMembers();
       toast(
-        `Đã phân công ${member.fullName} (${chosenRole === "VIEWER" ? "Viewer" : "Member"}) vào ${project.name}.`,
+        `Đã phân công ${member.fullName} (${chosenRole === "OWNER" ? "Owner" : chosenRole === "VIEWER" ? "Viewer" : "Member"}) vào ${project.name}.`,
       );
     } catch (err) {
       toast(err instanceof Error ? err.message : "Phân công thất bại.", true);
@@ -503,7 +511,7 @@ export function ProjectDetail() {
 
   const handleChangeRole = async (
     member: WorkspaceMemberItem,
-    nextRole: "MEMBER" | "VIEWER",
+    nextRole: "OWNER" | "MEMBER" | "VIEWER",
   ) => {
     if (demo) return;
     setAssigningId(member.userId);
@@ -523,7 +531,7 @@ export function ProjectDetail() {
       if (!res.ok) throw new Error("Không thể cập nhật vai trò trong Project.");
       await reloadMembers();
       toast(
-        `Đã chuyển ${member.fullName} sang quyền ${nextRole === "VIEWER" ? "Viewer (chỉ xem)" : "Member"}.`,
+        `Đã chuyển ${member.fullName} sang quyền ${nextRole === "OWNER" ? "Owner" : nextRole === "VIEWER" ? "Viewer (chỉ xem)" : "Member"}.`,
       );
     } catch (err) {
       toast(err instanceof Error ? err.message : "Đổi vai trò thất bại.", true);
@@ -612,7 +620,7 @@ export function ProjectDetail() {
         </div>
         <div className="page-heading-actions">
           <ResourceActions kind="project" resource={project} />
-          {can.manageMembers && (
+          {canManageProject && (
             <Button icon="users" onClick={() => setTab("Members")}>
               Manage members
             </Button>
@@ -774,26 +782,27 @@ export function ProjectDetail() {
                     <strong>{m.fullName}</strong>
                     <small>{m.email}</small>
                   </span>
-                  {can.manageMembers && m.role !== "OWNER" ? (
+                  {canManageProject && (m.role !== "OWNER" || can.manageMembers) ? (
                     <Select
                       aria-label={`Role of ${m.fullName}`}
-                      value={m.role === "VIEWER" ? "VIEWER" : "MEMBER"}
+                      value={m.role}
                       disabled={assigningId === m.userId}
                       style={{ width: "auto", minWidth: 112, flexShrink: 0 }}
                       onChange={(e) =>
                         handleChangeRole(
                           m,
-                          e.target.value as "MEMBER" | "VIEWER",
+                          e.target.value as "OWNER" | "MEMBER" | "VIEWER",
                         )
                       }
                     >
                       <option value="MEMBER">Member</option>
                       <option value="VIEWER">Viewer</option>
+                      {can.manageMembers && <option value="OWNER">Owner</option>}
                     </Select>
                   ) : (
                     <RoleBadge role={m.role} />
                   )}
-                  {can.manageMembers && m.role !== "OWNER" && (
+                  {canManageProject && (m.role !== "OWNER" || can.manageMembers) && (
                     <Button
                       variant="ghost"
                       loading={assigningId === m.userId}
@@ -807,7 +816,7 @@ export function ProjectDetail() {
             </div>
           </div>
 
-          {can.manageMembers && unassignedMembers.length > 0 && (
+          {canManageProject && unassignedMembers.length > 0 && (
             <div className="project-members-block">
               <div className="eyebrow">CHƯA PHÂN CÔNG VÀO PROJECT NÀY</div>
               <div className="resource-list">
@@ -826,12 +835,13 @@ export function ProjectDetail() {
                       onChange={(e) =>
                         setSelectedRoles((prev) => ({
                           ...prev,
-                          [m.userId]: e.target.value as "MEMBER" | "VIEWER",
+                          [m.userId]: e.target.value as "OWNER" | "MEMBER" | "VIEWER",
                         }))
                       }
                     >
                       <option value="MEMBER">Member</option>
                       <option value="VIEWER">Viewer</option>
+                      {can.manageMembers && <option value="OWNER">Owner</option>}
                     </Select>
                     <Button
                       variant="secondary"

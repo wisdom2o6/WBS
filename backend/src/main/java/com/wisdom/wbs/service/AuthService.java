@@ -11,7 +11,6 @@ import com.wisdom.wbs.entity.User;
 import com.wisdom.wbs.repository.UserRepository;
 import com.wisdom.wbs.security.JwtUtils;
 import java.util.Collections;
-import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -45,6 +44,7 @@ public class AuthService {
                 .email(request.getEmail())
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .fullName(request.getFullName())
+                .authProvider("LOCAL")
                 .build();
 
         userRepository.save(user);
@@ -56,6 +56,8 @@ public class AuthService {
                 .username(user.getUsername())
                 .email(user.getEmail())
                 .fullName(user.getFullName())
+                .avatarUrl(user.getAvatarUrl())
+                .authProvider(user.getAuthProvider())
                 .build();
     }
 
@@ -67,6 +69,10 @@ public class AuthService {
         authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(user.getUsername(), request.getPassword())
         );
+        if ("LEGACY".equals(user.getAuthProvider())) {
+            user.setAuthProvider("LOCAL");
+            userRepository.save(user);
+        }
 
         String token = jwtUtils.generateToken(user.getId(), user.getUsername());
         return AuthResponse.builder()
@@ -75,6 +81,8 @@ public class AuthService {
                 .username(user.getUsername())
                 .email(user.getEmail())
                 .fullName(user.getFullName())
+                .avatarUrl(user.getAvatarUrl())
+                .authProvider(user.getAuthProvider())
                 .build();
     }
 
@@ -117,17 +125,23 @@ public class AuthService {
                         .email(email)
                         .username(candidate)
                         .fullName(name != null && !name.isBlank() ? name : candidate)
-                        .passwordHash(passwordEncoder.encode(UUID.randomUUID().toString()))
+                        .passwordHash(null)
+                        .authProvider("GOOGLE")
                         .avatarUrl(pictureUrl)
                         .build();
                 return userRepository.save(newUser);
             });
 
-            // Cập nhật avatar nếu user chưa có
+            if ("LEGACY".equals(user.getAuthProvider()) || "GOOGLE".equals(user.getAuthProvider())) {
+                user.setAuthProvider("GOOGLE");
+                user.setPasswordHash(null);
+            } else if ("LOCAL".equals(user.getAuthProvider())) {
+                user.setAuthProvider("LOCAL_GOOGLE");
+            }
             if ((user.getAvatarUrl() == null || user.getAvatarUrl().isBlank()) && pictureUrl != null) {
                 user.setAvatarUrl(pictureUrl);
-                userRepository.save(user);
             }
+            userRepository.save(user);
 
             String token = jwtUtils.generateToken(user.getId(), user.getUsername());
             return AuthResponse.builder()
@@ -136,6 +150,8 @@ public class AuthService {
                     .username(user.getUsername())
                     .email(user.getEmail())
                     .fullName(user.getFullName())
+                    .avatarUrl(user.getAvatarUrl())
+                    .authProvider(user.getAuthProvider())
                     .build();
         } catch (Exception e) {
             throw new RuntimeException("Đăng nhập Google thất bại: " + e.getMessage(), e);

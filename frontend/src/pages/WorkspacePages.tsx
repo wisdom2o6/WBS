@@ -24,7 +24,7 @@ import {
 } from "../components/patterns";
 import { roleDescriptions } from "../services/permissions";
 import { Icon } from "../components/Icon";
-import { errorMessage } from "../services/workspace";
+import { errorMessage, projectMemberService, workspaceService } from "../services/workspace";
 import type { Member } from "../types/workspace";
 
 const API_BASE = (
@@ -104,7 +104,9 @@ export function Members() {
   const [emailError, setEmailError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<Member | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const [assigningMember, setAssigningMember] = useState<Member | null>(null);
+  const [roleSaving, setRoleSaving] = useState<string | null>(null);
   const toast = useToast();
   const me = demo ? "alex" : user?.username;
   const group = (r: Member["role"]) =>
@@ -195,13 +197,13 @@ export function Members() {
             {filtered.map((m, i) => {
               const self = m.username === me;
               const editable =
-                can.manageMembers && demo && m.role !== "OWNER" && !self;
+                can.manageMembers && m.role !== "OWNER" && !self;
               const assignable =
                 can.manageMembers && !demo && m.role !== "OWNER" && !self && !!workspace;
               return (
                 <div className="members-table-row" key={m.userId}>
                   <div className="member-name">
-                    <Avatar name={m.fullName} tone={i} />
+                    <Avatar name={m.fullName} tone={i} src={m.avatarUrl} />
                     <span>
                       <strong>
                         {m.fullName}
@@ -214,20 +216,25 @@ export function Members() {
                     <Select
                       aria-label={`Role for ${m.fullName}`}
                       value={group(m.role)}
-                      onChange={(e) => {
-                        setMembers((prev) =>
-                          prev.map((member) =>
-                            member.userId === m.userId
-                              ? {
-                                  ...member,
-                                  role: e.target.value as Member["role"],
-                                }
-                              : member,
-                          ),
-                        );
-                        toast(
-                          `${m.fullName} is now ${roleLabel(e.target.value as Member["role"]).toLowerCase()}.`,
-                        );
+                      disabled={roleSaving === m.userId}
+                      onChange={async (e) => {
+                        const nextRole = e.target.value as "MEMBER" | "VIEWER";
+                        setRoleSaving(m.userId);
+                        try {
+                          if (!demo && workspace) {
+                            await workspaceService.changeMemberRole(workspace.id, m.userId, nextRole);
+                          }
+                          setMembers((prev) =>
+                            prev.map((member) => member.userId === m.userId
+                              ? { ...member, role: nextRole }
+                              : member),
+                          );
+                          toast(`${m.fullName} is now ${roleLabel(nextRole).toLowerCase()}.`);
+                        } catch (err) {
+                          toast(errorMessage(err), true);
+                        } finally {
+                          setRoleSaving(null);
+                        }
                       }}
                     >
                       <option value="MEMBER">Member</option>
@@ -247,7 +254,11 @@ export function Members() {
                         })
                       : "—"}
                   </span>
-                  {editable ? (
+                  {self ? (
+                    <Button variant="ghost" onClick={() => setLeaving(true)}>
+                      Leave
+                    </Button>
+                  ) : editable ? (
                     <IconButton
                       icon="trash"
                       label={`Remove ${m.fullName}`}
@@ -365,37 +376,33 @@ export function Members() {
                 placeholder="teammate@company.com"
               />
             </Field>
-            {demo && (
-              <Field
-                label="Role"
-                hint={
-                  roleDescriptions[inviteRole === "VIEWER" ? "VIEWER" : "MEMBER"].summary
-                }
-              >
-                <div className="role-picker" role="radiogroup" aria-label="Role">
-                  {(["MEMBER", "VIEWER"] as const).map((r) => (
-                    <button
-                      type="button"
-                      key={r}
-                      role="radio"
-                      aria-checked={inviteRole === r}
-                      className={inviteRole === r ? "active" : ""}
-                      onClick={() => setInviteRole(r)}
-                    >
-                      <Icon name={r === "VIEWER" ? "eye" : "users"} size={15} />
-                      <span>
-                        <strong>{roleLabel(r)}</strong>
-                        <small>{roleDescriptions[r].summary}</small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </Field>
-            )}
+            <Field
+              label="Role"
+              hint={roleDescriptions[inviteRole === "VIEWER" ? "VIEWER" : "MEMBER"].summary}
+            >
+              <div className="role-picker" role="radiogroup" aria-label="Role">
+                {(["MEMBER", "VIEWER"] as const).map((r) => (
+                  <button
+                    type="button"
+                    key={r}
+                    role="radio"
+                    aria-checked={inviteRole === r}
+                    className={inviteRole === r ? "active" : ""}
+                    onClick={() => setInviteRole(r)}
+                  >
+                    <Icon name={r === "VIEWER" ? "eye" : "users"} size={15} />
+                    <span>
+                      <strong>{roleLabel(r)}</strong>
+                      <small>{roleDescriptions[r].summary}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </Field>
             <Notice>
               {demo
                 ? "No email is sent. The person is added to this demo session only."
-                : "Sau khi thêm vào Workspace, bạn có thể bấm Phân công để cấp quyền Member hoặc Viewer cho từng Project."}
+                : "An existing WBS user is added immediately. You can also assign project and room-specific roles."}
             </Notice>
             <div className="modal-actions">
               <Button onClick={closeInvite}>Cancel</Button>
@@ -412,12 +419,35 @@ export function Members() {
           description={`${removing.fullName} will lose access to ${workspace?.name || "this workspace"}, its projects and rooms. In the demo this affects this session only.`}
           confirmLabel="Remove member"
           onClose={() => setRemoving(null)}
-          onConfirm={() => {
-            setMembers((prev) =>
-              prev.filter((m) => m.userId !== removing.userId),
-            );
-            toast(`${removing.fullName} was removed.`);
-            setRemoving(null);
+          onConfirm={async () => {
+            try {
+              if (!demo && workspace) {
+                await workspaceService.removeMember(workspace.id, removing.userId);
+              }
+              setMembers((prev) => prev.filter((m) => m.userId !== removing.userId));
+              toast(`${removing.fullName} was removed from the workspace.`);
+              setRemoving(null);
+            } catch (err) {
+              toast(errorMessage(err), true);
+            }
+          }}
+        />
+      )}
+      {leaving && workspace && (
+        <Confirm
+          title={`Leave ${workspace.name}?`}
+          description="You will lose access to this workspace and its inherited projects and rooms. A workspace's last owner must transfer ownership first."
+          confirmLabel="Leave workspace"
+          onClose={() => setLeaving(false)}
+          onConfirm={async () => {
+            try {
+              if (!demo) await workspaceService.leaveWorkspace(workspace.id);
+              setMembers((prev) => prev.filter((member) => member.username !== me));
+              setLeaving(false);
+              toast("You left the workspace.");
+            } catch (err) {
+              toast(errorMessage(err), true);
+            }
           }}
         />
       )}
@@ -436,6 +466,7 @@ interface WorkspaceProjectSummary {
   id: string;
   name: string;
   description?: string;
+  rooms?: { id: string; name: string }[];
 }
 
 function MemberProjectAssignModal({
@@ -449,10 +480,10 @@ function MemberProjectAssignModal({
 }) {
   const toast = useToast();
   const [assignments, setAssignments] = useState<
-    Record<string, "MEMBER" | "VIEWER">
+    Record<string, "OWNER" | "MEMBER" | "VIEWER">
   >({});
   const [selectedProjectId, setSelectedProjectId] = useState("");
-  const [assignRole, setAssignRole] = useState<"MEMBER" | "VIEWER">("MEMBER");
+  const [assignRole, setAssignRole] = useState<"OWNER" | "MEMBER" | "VIEWER">("MEMBER");
   const [loadingInit, setLoadingInit] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -468,12 +499,13 @@ function MemberProjectAssignModal({
           >(`/api/v1/projects/${p.id}/members`);
           const found = list.find((item) => item.userId === member.userId);
           if (!found) return null;
-          const normalizedRole: "MEMBER" | "VIEWER" =
-            found.role?.toUpperCase() === "VIEWER" ? "VIEWER" : "MEMBER";
+          const normalizedRole: "OWNER" | "MEMBER" | "VIEWER" =
+            found.role?.toUpperCase() === "OWNER" ? "OWNER"
+              : found.role?.toUpperCase() === "VIEWER" ? "VIEWER" : "MEMBER";
           return [p.id, normalizedRole] as const;
         }),
       );
-      const next: Record<string, "MEMBER" | "VIEWER"> = {};
+      const next: Record<string, "OWNER" | "MEMBER" | "VIEWER"> = {};
       for (const entry of results) {
         if (entry) next[entry[0]] = entry[1];
       }
@@ -516,7 +548,7 @@ function MemberProjectAssignModal({
       setAssignments((prev) => ({ ...prev, [selectedProjectId]: assignRole }));
       setSelectedProjectId("");
       toast(
-        `Đã phân công ${member.fullName} (${assignRole === "VIEWER" ? "Viewer" : "Member"}) vào ${proj?.name || "Project"}.`,
+        `Đã phân công ${member.fullName} (${assignRole === "OWNER" ? "Owner" : assignRole === "VIEWER" ? "Viewer" : "Member"}) vào ${proj?.name || "Project"}.`,
       );
     } catch (err) {
       setError(errorMessage(err));
@@ -527,7 +559,7 @@ function MemberProjectAssignModal({
 
   const handleChangeProjectRole = async (
     projectId: string,
-    nextRole: "MEMBER" | "VIEWER",
+    nextRole: "OWNER" | "MEMBER" | "VIEWER",
   ) => {
     setBusy(true);
     setError("");
@@ -614,11 +646,12 @@ function MemberProjectAssignModal({
                 disabled={busy || loadingInit || unassignedProjects.length === 0}
                 style={{ width: "auto", minWidth: 112 }}
                 onChange={(e) =>
-                  setAssignRole(e.target.value as "MEMBER" | "VIEWER")
+                  setAssignRole(e.target.value as "OWNER" | "MEMBER" | "VIEWER")
                 }
               >
                 <option value="MEMBER">Member</option>
                 <option value="VIEWER">Viewer</option>
+                <option value="OWNER">Owner</option>
               </Select>
               <Button
                 type="submit"
@@ -673,11 +706,151 @@ function MemberProjectAssignModal({
           )}
         </Field>
 
+        <Field label="Room-specific access">
+          {projects.some((project) => project.rooms?.length) ? (
+            <div className="task-list">
+              {projects.flatMap((project) =>
+                (project.rooms || []).map((room) => (
+                  <RoomMemberAssignment key={room.id} room={room} member={member} />
+                )),
+              )}
+            </div>
+          ) : (
+            <Notice>This workspace has no rooms yet.</Notice>
+          )}
+        </Field>
+
         <div className="modal-actions">
           <Button onClick={onClose}>Đóng</Button>
         </div>
       </div>
     </Modal>
+  );
+}
+
+function RoomMemberAssignment({
+  room,
+  member,
+}: {
+  room: { id: string; name: string };
+  member: Member;
+}) {
+  const [role, setRole] = useState<"OWNER" | "MEMBER" | "VIEWER" | null>(null);
+  const [source, setSource] = useState("");
+  const [newRole, setNewRole] = useState<"OWNER" | "MEMBER" | "VIEWER">("MEMBER");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  const toast = useToast();
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const current = await projectMemberService.roomMembers(room.id);
+      const found = current.find((item) => item.userId === member.userId);
+      setRole(found ? found.role as "OWNER" | "MEMBER" | "VIEWER" : null);
+      setSource(found ? String((found as Member & { source?: string }).source || "") : "");
+      setError("");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [room.id, member.userId]);
+
+  const save = async (nextRole: "OWNER" | "MEMBER" | "VIEWER") => {
+    setBusy(true);
+    setError("");
+    try {
+      if (role) await projectMemberService.changeRoomMemberRole(room.id, member.userId, nextRole);
+      else await projectMemberService.addRoomMember(room.id, member.userId, nextRole);
+      setRole(nextRole);
+      setSource("ROOM");
+      toast(`Room access updated for ${member.fullName}.`);
+    } catch (err) {
+      setError(errorMessage(err));
+      toast(errorMessage(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="task-row" key={room.id}>
+      <div>
+        <strong>{room.name}</strong>
+        <small>{loading ? "Loading room access…" : error || (role ? `${role}${source ? ` · ${source.toLowerCase()} access` : ""}` : "No room access")}</small>
+      </div>
+      {role && member.role !== "OWNER" ? (
+        <Select
+          aria-label={`Room role for ${member.fullName} in ${room.name}`}
+          value={role === "OWNER" ? "OWNER" : role}
+          disabled={loading || busy}
+          style={{ width: "auto", minWidth: 112 }}
+          onChange={(e) => void save(e.target.value as "OWNER" | "MEMBER" | "VIEWER")}
+        >
+          <option value="OWNER">Owner</option>
+          <option value="MEMBER">Member</option>
+          <option value="VIEWER">Viewer</option>
+        </Select>
+      ) : (
+        !role && (
+          <Select
+            aria-label={`Role to grant ${member.fullName} in ${room.name}`}
+            value={newRole}
+            disabled={loading || busy || member.role === "OWNER"}
+            style={{ width: "auto", minWidth: 112 }}
+            onChange={(e) => setNewRole(e.target.value as "OWNER" | "MEMBER" | "VIEWER")}
+          >
+            <option value="OWNER">Owner</option>
+            <option value="MEMBER">Member</option>
+            <option value="VIEWER">Viewer</option>
+          </Select>
+        )
+      )}
+      {role && member.role !== "OWNER" ? (
+        <Button disabled={loading || busy} onClick={() => setConfirming(true)}>
+          Remove
+        </Button>
+      ) : (
+        !role && (
+          <Button
+            disabled={loading || busy || member.role === "OWNER"}
+            onClick={() => void save(newRole)}
+          >
+            Add
+          </Button>
+        )
+      )}
+      {confirming && (
+        <Confirm
+          title={`Remove ${member.fullName} from ${room.name}?`}
+          description="This removes access to this room only; their workspace and project memberships will remain unchanged."
+          confirmLabel="Remove from room"
+          onClose={() => setConfirming(false)}
+          onConfirm={async () => {
+            setBusy(true);
+            try {
+              await projectMemberService.removeRoomMember(room.id, member.userId);
+              setRole(null);
+              setSource("");
+              setConfirming(false);
+              toast(`${member.fullName} was removed from ${room.name}.`);
+            } catch (err) {
+              setError(errorMessage(err));
+              toast(errorMessage(err), true);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      )}
+    </div>
   );
 }
 
@@ -807,13 +980,11 @@ export function ProjectMembersModal({
                   {can.manageMembers ? (
                     <Select
                       aria-label={`Vai trò của ${a.fullName}`}
-                      value={
-                        a.role?.toUpperCase() === "VIEWER" ? "VIEWER" : "MEMBER"
-                      }
+                      value={a.role === "OWNER" ? "OWNER" : a.role === "VIEWER" ? "VIEWER" : "MEMBER"}
                       disabled={busy}
                       style={{ width: "auto", minWidth: 112 }}
                       onChange={async (e) => {
-                        const nextRole = e.target.value as "MEMBER" | "VIEWER";
+                        const nextRole = e.target.value as "OWNER" | "MEMBER" | "VIEWER";
                         setBusy(true);
                         setError("");
                         try {
@@ -835,6 +1006,7 @@ export function ProjectMembersModal({
                     >
                       <option value="MEMBER">Member</option>
                       <option value="VIEWER">Viewer</option>
+                      <option value="OWNER">Owner</option>
                     </Select>
                   ) : (
                     <RoleBadge

@@ -5,6 +5,7 @@ import com.wisdom.wbs.dto.ChatMessageDTO;
 import com.wisdom.wbs.dto.ChatSendRequest;
 import com.wisdom.wbs.entity.*;
 import com.wisdom.wbs.repository.*;
+import com.wisdom.wbs.security.RoomPermissionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -22,13 +23,13 @@ import java.util.stream.Collectors;
 public class RoomChatService {
 
     private final RoomRepository roomRepository;
-    private final WorkspaceMemberRepository memberRepository;
     private final UserRepository userRepository;
     private final RoomMessageRepository messageRepository;
     private final MessageReactionRepository reactionRepository;
     private final RoomFileRepository fileRepository;
     private final RoomKeyEnvelopeRepository keyEnvelopeRepository;
     private final SimpMessagingTemplate messagingTemplate;
+    private final RoomPermissionService roomPermissionService;
 
     // 1. Lấy lịch sử tin nhắn (trả về thứ tự thời gian tăng dần ASC)
     @Transactional(readOnly = true)
@@ -55,8 +56,7 @@ public class RoomChatService {
 
     // 2a. Lưu tin nhắn mới (dùng cho @SendTo trong RoomRealtimeController để tránh gửi trùng 2 lần)
     public ChatMessageDTO saveMessageOnly(UUID roomId, ChatSendRequest req, String principal) {
-        WorkspaceMember member = requireAccess(roomId, principal, true);
-        User sender = member.getUser();
+        User sender = requireAccess(roomId, principal, true);
 
         if (req.getClientMessageId() != null) {
             Optional<RoomMessage> existing = messageRepository.findByRoomIdAndClientMessageId(roomId, req.getClientMessageId());
@@ -99,10 +99,10 @@ public class RoomChatService {
 
     // 3. Chỉnh sửa tin nhắn (Chỉ tác giả)
     public ChatMessageDTO editMessage(UUID roomId, UUID messageId, String newContent, String principal) {
-        WorkspaceMember member = requireAccess(roomId, principal, true);
+        User user = requireAccess(roomId, principal, true);
         RoomMessage msg = getRoomMessage(roomId, messageId);
 
-        if (!member.getUser().getId().equals(msg.getSenderId())) {
+        if (!user.getId().equals(msg.getSenderId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ có thể sửa tin nhắn của chính mình");
         }
         if (msg.getDeletedAt() != null) {
@@ -118,11 +118,12 @@ public class RoomChatService {
 
     // 4. Xóa mềm tin nhắn (Tác giả hoặc OWNER)
     public void deleteMessage(UUID roomId, UUID messageId, String principal) {
-        WorkspaceMember member = requireAccess(roomId, principal, true);
+        User user = requireAccess(roomId, principal, true);
         RoomMessage msg = getRoomMessage(roomId, messageId);
 
-        boolean isAuthor = member.getUser().getId().equals(msg.getSenderId());
-        boolean isOwner = member.getRole() == UserRole.OWNER;
+        boolean isAuthor = user.getId().equals(msg.getSenderId());
+        boolean isOwner = roomPermissionService.effectiveRole(roomId, principal)
+                .map(role -> role == UserRole.OWNER).orElse(false);
         if (!isAuthor && !isOwner) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền xóa tin nhắn này");
         }
@@ -135,11 +136,11 @@ public class RoomChatService {
 
     // 5. Ghim / Bỏ ghim tin nhắn (OWNER & MEMBER)
     public ChatMessageDTO togglePin(UUID roomId, UUID messageId, boolean pinned, String principal) {
-        WorkspaceMember member = requireAccess(roomId, principal, true);
+        User user = requireAccess(roomId, principal, true);
         RoomMessage msg = getRoomMessage(roomId, messageId);
 
         msg.setPinnedAt(pinned ? Instant.now() : null);
-        msg.setPinnedBy(pinned ? member.getUser().getId() : null);
+        msg.setPinnedBy(pinned ? user.getId() : null);
         ChatMessageDTO dto = toDtoList(List.of(messageRepository.save(msg))).getFirst();
         broadcastEvent(roomId, "PINNED", dto);
         return dto;
@@ -147,16 +148,16 @@ public class RoomChatService {
 
     // 6. Toggle Reaction (heart, check, star)
     public ChatMessageDTO toggleReaction(UUID roomId, UUID messageId, String icon, String principal) {
-        WorkspaceMember member = requireAccess(roomId, principal, true);
+        User user = requireAccess(roomId, principal, true);
         RoomMessage msg = getRoomMessage(roomId, messageId);
 
-        MessageReactionId rid = new MessageReactionId(messageId, member.getUser().getId(), icon);
+        MessageReactionId rid = new MessageReactionId(messageId, user.getId(), icon);
         if (reactionRepository.existsById(rid)) {
             reactionRepository.deleteById(rid);
         } else {
             reactionRepository.save(MessageReaction.builder()
                     .id(rid)
-                    .user(member.getUser())
+                    .user(user)
                     .createdAt(Instant.now())
                     .build());
         }
@@ -175,9 +176,9 @@ public class RoomChatService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> getRoomKeyEnvelope(UUID roomId, String principal) {
-        WorkspaceMember member = requireAccess(roomId, principal, false);
+        User user = requireAccess(roomId, principal, false);
         return keyEnvelopeRepository
-                .findTopByIdRoomIdAndIdUserIdOrderByIdKeyVersionDesc(roomId, member.getUser().getId())
+                .findTopByIdRoomIdAndIdUserIdOrderByIdKeyVersionDesc(roomId, user.getId())
                 .map(env -> Map.<String, Object>of(
                         "roomId", roomId,
                         "keyVersion", env.getId().getKeyVersion(),
@@ -188,6 +189,12 @@ public class RoomChatService {
 
     public void distributeRoomKeys(UUID roomId, int keyVersion, Map<UUID, String> envelopesByUserId, String principal) {
         requireAccess(roomId, principal, true);
+        for (UUID userId : envelopesByUserId.keySet()) {
+            if (roomPermissionService.effectiveRole(roomId,
+                    userRepository.findById(userId).map(User::getUsername).orElse("")).isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Room keys can only be shared with active room members.");
+            }
+        }
         envelopesByUserId.forEach((uid, encKey) -> {
             RoomKeyEnvelopeId id = new RoomKeyEnvelopeId(roomId, uid, keyVersion);
             keyEnvelopeRepository.save(RoomKeyEnvelope.builder()
@@ -213,17 +220,10 @@ public class RoomChatService {
         return msg;
     }
 
-    private WorkspaceMember requireAccess(UUID roomId, String principal, boolean requireWrite) {
-        User user = resolveUser(principal);
-        Room room = roomRepository.findById(roomId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Room không tồn tại"));
-        UUID workspaceId = room.getProject().getWorkspace().getId();
-        WorkspaceMember member = memberRepository.findByIdWorkspaceIdAndIdUserId(workspaceId, user.getId())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền truy cập phòng này"));
-        if (requireWrite && member.getRole() == UserRole.VIEWER) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "VIEWER không có quyền thao tác trên Chat");
-        }
-        return member;
+    private User requireAccess(UUID roomId, String principal, boolean requireWrite) {
+        if (requireWrite) roomPermissionService.assertCanEdit(roomId, principal);
+        else roomPermissionService.assertCanRead(roomId, principal);
+        return resolveUser(principal);
     }
 
     private User resolveUser(String principal) {

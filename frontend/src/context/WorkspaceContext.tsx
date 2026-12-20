@@ -6,7 +6,9 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { Client } from "@stomp/stompjs";
+import SockJS from "sockjs-client";
 import { useAuth } from "./AuthContext";
 import { useToast } from "../components/ui";
 import {
@@ -83,6 +85,7 @@ interface WorkspaceState {
 const Context = createContext<WorkspaceState | undefined>(undefined);
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const { token, user } = useAuth();
   const demo = pathname.startsWith("/demo");
   const toast = useToast();
@@ -172,6 +175,45 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
   }, [demo]);
+  useEffect(() => {
+    if (demo || !token) return;
+    const apiOrigin = (import.meta.env.VITE_API_URL || "http://localhost:8080").replace(/\/$/, "");
+    const client = new Client({
+      webSocketFactory: () => new SockJS(`${apiOrigin}/ws-visual-workspace`),
+      connectHeaders: { Authorization: `Bearer ${token}` },
+      reconnectDelay: 5000,
+      onConnect: () => {
+        client.subscribe("/user/queue/access-revoked", (frame) => {
+          let event: { event?: string; scope?: string; resourceId?: string };
+          try {
+            event = JSON.parse(frame.body);
+          } catch {
+            toast("Received an invalid access update from the server.", true);
+            return;
+          }
+          void (async () => {
+            await refresh();
+            if (event.event === "access-revoked") {
+              toast(`Your ${event.scope || "resource"} access was removed.`);
+              navigate("/workspace");
+            } else if (event.scope === "workspace" && event.resourceId) {
+              try {
+                const nextMembers = await workspaceService.members(event.resourceId);
+                setLiveMembers({ workspaceId: event.resourceId, items: nextMembers });
+              } catch (err) {
+                setLiveMembers({ items: [] });
+                toast(errorMessage(err), true);
+              }
+            }
+          })();
+        });
+      },
+    });
+    client.activate();
+    return () => {
+      void client.deactivate();
+    };
+  }, [demo, token, refresh, toast, navigate]);
   useEffect(() => {
     if (demo || !token) return;
     let active = true;
@@ -375,7 +417,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         },
       ]);
     else {
-      await workspaceService.addMember(workspace.id, email);
+      await workspaceService.addMember(workspace.id, email, role);
       setMembers(await workspaceService.members(workspace.id));
     }
     toast(

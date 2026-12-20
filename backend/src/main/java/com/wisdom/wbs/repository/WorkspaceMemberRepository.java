@@ -2,6 +2,7 @@ package com.wisdom.wbs.repository;
 
 import com.wisdom.wbs.entity.WorkspaceMember;
 import com.wisdom.wbs.entity.WorkspaceMemberId;
+import com.wisdom.wbs.entity.UserRole;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.EntityGraph;
 
@@ -24,5 +25,6 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
     void deleteByWorkspaceId(UUID workspaceId);
 
     Optional<WorkspaceMember> findByWorkspace_IdAndUser_Username(UUID workspaceId, String username);
-    
+
+    long countByIdWorkspaceIdAndRole(UUID workspaceId, UserRole role);
 }

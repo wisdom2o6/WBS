@@ -32,6 +32,7 @@ export interface Member {
   username: string;
   fullName: string;
   email: string;
+  avatarUrl?: string;
   role: "OWNER" | "ADMIN" | "MEMBER" | "EDITOR" | "VIEWER";
   /** Not returned by the current backend DTO; shown when available. */
   joinedAt?: string;

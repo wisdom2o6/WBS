@@ -28,6 +28,7 @@ import {
   useToast,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { ProtectedImage } from "../components/ProtectedImage";
 import { DocumentAiDialog } from "../components/DocumentAiDialog";
 import { applyAiText } from "../services/documentAi";
 import type { AiSelection, AiScope } from "../services/documentAi";
@@ -1366,7 +1367,7 @@ function DocumentEditor({
                   <div className="image-block">
                     {/^(https?:\/\/|\/|blob:)/.test(block.text) ? (
                       <figure>
-                        <img src={block.text} alt="Document image" />
+                        <ProtectedImage src={block.text} alt="Document image" />
                         {!preview && (
                           <div className="image-block-tools">
                             <Button variant="ghost" icon="image" onClick={() => setLibraryFor(block.id)}>
@@ -1631,7 +1632,7 @@ function DocumentEditor({
                     setLibraryFor(null);
                   }}
                 >
-                  <img src={a.url} alt={a.name} />
+                  <ProtectedImage src={a.url} alt={a.name} />
                   <span>{a.name}</span>
                 </Button>
               ))}

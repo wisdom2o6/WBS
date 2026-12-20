@@ -33,6 +33,8 @@ import {
   useToast,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { ProtectedImage } from "../components/ProtectedImage";
+import { fetchFileBlob, isProtectedUpload } from "../utils/protectedFiles";
 import {
   MenuDivider,
   MenuItem,
@@ -189,17 +191,43 @@ const URLImage: React.FC<{ shape: Shape; common: any }> = ({
   shape,
   common,
 }) => {
+  const { token } = useAuth();
   const [image, setImage] = useState<HTMLImageElement | undefined>(undefined);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!shape.imageUrl) return;
-    const img = new window.Image();
-    img.crossOrigin = "anonymous";
-    img.src = shape.imageUrl;
-    img.onload = () => setImage(img);
-    img.onerror = () => setFailed(true);
-  }, [shape.imageUrl]);
+    let active = true;
+    let objectUrl: string | undefined;
+    const loadImage = async () => {
+      try {
+        const source = isProtectedUpload(shape.imageUrl!)
+          ? URL.createObjectURL(await fetchFileBlob(shape.imageUrl!, token))
+          : shape.imageUrl!;
+        if (!active) {
+          if (source !== shape.imageUrl) URL.revokeObjectURL(source);
+          return;
+        }
+        objectUrl = source !== shape.imageUrl ? source : undefined;
+        const img = new window.Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          if (active) setImage(img);
+        };
+        img.onerror = () => {
+          if (active) setFailed(true);
+        };
+        img.src = source;
+      } catch {
+        if (active) setFailed(true);
+      }
+    };
+    void loadImage();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [shape.imageUrl, token]);
 
   const w = shape.width || 200,
     h = shape.height || 200;
@@ -3134,7 +3162,7 @@ export const RoomCanvas: React.FC<{
                   variant="ghost"
                   onClick={() => insertImage(a.url, a.name)}
                 >
-                  <img src={a.url} alt={a.name} />
+                  <ProtectedImage src={a.url} alt={a.name} />
                   <span>{a.name}</span>
                 </Button>
               ))}

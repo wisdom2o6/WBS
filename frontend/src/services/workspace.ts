@@ -38,8 +38,14 @@ export const workspaceService = {
     }),
   remove: async (kind: "workspace" | "project" | "room", id: string) =>
     api.delete(`/${kind}s/${id}`),
-  addMember: async (id: string, usernameOrEmail: string) =>
-    api.post(`/workspaces/${id}/members`, { usernameOrEmail }),
+  addMember: async (id: string, usernameOrEmail: string, role: Member["role"] = "MEMBER") =>
+    api.post(`/workspaces/${id}/members`, { usernameOrEmail, role }),
+  changeMemberRole: async (workspaceId: string, userId: string, role: Member["role"]) =>
+    (await api.patch<Member>(`/workspaces/${workspaceId}/members/${userId}/role`, { role })).data,
+  removeMember: async (workspaceId: string, userId: string) =>
+    api.delete(`/workspaces/${workspaceId}/members/${userId}`),
+  leaveWorkspace: async (workspaceId: string) =>
+    api.delete(`/workspaces/${workspaceId}/members/me`),
   upload: async (file: File, onProgress?: (fraction: number) => void) => {
     const form = new FormData();
     form.append("file", file);
@@ -51,6 +57,29 @@ export const workspaceService = {
       })
     ).data;
   },
+};
+
+export const projectMemberService = {
+  list: async (projectId: string) =>
+    (await api.get<Member[]>(`/projects/${projectId}/members`)).data,
+  assign: async (projectId: string, userId: string, role: Member["role"]) =>
+    (await api.post<Member>(`/projects/${projectId}/members`, { userId, role })).data,
+  changeRole: async (projectId: string, userId: string, role: Member["role"]) =>
+    (await api.patch<Member>(`/projects/${projectId}/members/${userId}/role`, { role })).data,
+  remove: async (projectId: string, userId: string) =>
+    api.delete(`/projects/${projectId}/members/${userId}`),
+  leave: async (projectId: string) =>
+    api.delete(`/projects/${projectId}/members/me`),
+  roomMembers: async (roomId: string) =>
+    (await api.get<Member[]>(`/rooms/${roomId}/members`)).data,
+  addRoomMember: async (roomId: string, userId: string, role: Member["role"]) =>
+    (await api.post<Member>(`/rooms/${roomId}/members`, { userId, role })).data,
+  changeRoomMemberRole: async (roomId: string, userId: string, role: Member["role"]) =>
+    (await api.patch<Member>(`/rooms/${roomId}/members/${userId}/role`, { role })).data,
+  removeRoomMember: async (roomId: string, userId: string) =>
+    api.delete(`/rooms/${roomId}/members/${userId}`),
+  leaveRoom: async (roomId: string) =>
+    api.delete(`/rooms/${roomId}/members/me`),
 };
 export function errorMessage(error: unknown) {
   if (axios.isAxiosError(error))

@@ -3,6 +3,7 @@ package com.wisdom.wbs.service;
 import com.wisdom.wbs.dto.*;
 import com.wisdom.wbs.entity.*;
 import com.wisdom.wbs.repository.*;
+import com.wisdom.wbs.security.RoomPermissionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -26,6 +27,8 @@ public class WorkspaceService {
     private final RoomRepository roomRepository;
     private final CanvasObjectRepository canvasObjectRepository;
     private final ProjectMemberRepository projectMemberRepository;
+    private final RoomMemberRepository roomMemberRepository;
+    private final RoomPermissionService roomPermissionService;
 
     // --- WORKSPACE ---
     @Transactional
@@ -75,16 +78,18 @@ public class WorkspaceService {
     }
 
     @Transactional
-    public void updateWorkspace(UUID id, String newName, String newDesc) {
+    public void updateWorkspace(UUID id, String newName, String newDesc, String username) {
         Workspace ws = workspaceRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Workspace không tồn tại"));
+        requireWorkspaceOwner(id, username);
         if (newName != null && !newName.isBlank()) ws.setName(newName);
         if (newDesc != null) ws.setDescription(newDesc);
         workspaceRepository.save(ws);
     }
 
     @Transactional
-    public void deleteWorkspace(UUID id) {
+    public void deleteWorkspace(UUID id, String username) {
+        requireWorkspaceOwner(id, username);
         List<Project> projects = projectRepository.findByWorkspaceId(id);
 
         for (Project project : projects) {
@@ -110,6 +115,9 @@ public class WorkspaceService {
         WorkspaceMember wm = workspaceMemberRepository
                 .findByIdWorkspaceIdAndIdUserId(workspaceId, user.getId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không thuộc workspace này"));
+        if (wm.getRole() == UserRole.VIEWER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "VIEWER cannot create projects.");
+        }
 
         Project project = Project.builder()
                 .workspace(workspace)
@@ -157,15 +165,19 @@ public class WorkspaceService {
     }
 
     @Transactional
-    public void updateProject(UUID id, String newName) {
+    public void updateProject(UUID id, String newName, String username) {
         Project p = projectRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project không tồn tại"));
+        requireProjectManager(p, username);
         if (newName != null && !newName.isBlank()) p.setName(newName);
         projectRepository.save(p);
     }
 
     @Transactional
-    public void deleteProject(UUID id) {
+    public void deleteProject(UUID id, String username) {
+        Project project = projectRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project không tồn tại"));
+        requireProjectManager(project, username);
         List<Room> rooms = roomRepository.findByProjectId(id);
         for (Room room : rooms) {
             canvasObjectRepository.deleteByRoomId(room.getId());
@@ -180,6 +192,16 @@ public class WorkspaceService {
         User user = findUserByPrincipal(username);
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project không tồn tại"));
+        WorkspaceMember workspaceMember = workspaceMemberRepository
+                .findByIdWorkspaceIdAndIdUserId(project.getWorkspace().getId(), user.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không thuộc workspace này"));
+        ProjectMember projectMember = projectMemberRepository
+                .findByIdProjectIdAndIdUserId(projectId, user.getId()).orElse(null);
+        if (workspaceMember.getRole() == UserRole.VIEWER
+                || (workspaceMember.getRole() != UserRole.OWNER
+                && (projectMember == null || projectMember.getRole() == UserRole.VIEWER))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to create rooms in this project.");
+        }
 
         Room room = Room.builder()
                 .project(project)
@@ -189,6 +211,23 @@ public class WorkspaceService {
                 .build();
 
         roomRepository.save(room);
+        roomMemberRepository.save(RoomMember.builder()
+                .id(new RoomMemberId(room.getId(), user.getId()))
+                .room(room)
+                .user(user)
+                .role(UserRole.OWNER)
+                .source("ROOM")
+                .build());
+        for (ProjectMember member : projectMemberRepository.findByIdProjectId(projectId)) {
+            if (member.getUser().getId().equals(user.getId())) continue;
+            roomMemberRepository.save(RoomMember.builder()
+                    .id(new RoomMemberId(room.getId(), member.getUser().getId()))
+                    .room(room)
+                    .user(member.getUser())
+                    .role(member.getRole())
+                    .source("PROJECT")
+                    .build());
+        }
 
         return mapToRoomResponse(room);
     }
@@ -221,15 +260,21 @@ public class WorkspaceService {
     }
 
     @Transactional
-    public void updateRoom(UUID id, String newName) {
+    public void updateRoom(UUID id, String newName, String username) {
         Room r = roomRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Room không tồn tại"));
+        if (!roomPermissionService.canManageMembers(id, username)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Room owner permission is required.");
+        }
         if (newName != null && !newName.isBlank()) r.setName(newName);
         roomRepository.save(r);
     }
 
     @Transactional
-    public void deleteRoom(UUID id) {
+    public void deleteRoom(UUID id, String username) {
+        if (!roomPermissionService.canManageMembers(id, username)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Room owner permission is required.");
+        }
         // 1. Delete physical files and database records for this room
         List<RoomFile> files = roomFileRepository.findByRoomIdOrderByCreatedAtDesc(id);
         for (RoomFile file : files) {
@@ -280,6 +325,7 @@ public class WorkspaceService {
                 .username(m.getUser().getUsername())
                 .fullName(m.getUser().getFullName())
                 .email(m.getUser().getEmail())
+                .avatarUrl(m.getUser().getAvatarUrl())
                 .role(m.getRole())
                 .build()
         ).toList();
@@ -290,6 +336,29 @@ public class WorkspaceService {
         return userRepository.findByUsername(principalName)
                 .orElseGet(() -> userRepository.findByEmail(principalName)
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không xác thực được người dùng")));
+    }
+
+    private void requireWorkspaceOwner(UUID workspaceId, String username) {
+        User user = findUserByPrincipal(username);
+        WorkspaceMember member = workspaceMemberRepository
+                .findByIdWorkspaceIdAndIdUserId(workspaceId, user.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "You are not a workspace member."));
+        if (member.getRole() != UserRole.OWNER) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Workspace owner permission is required.");
+        }
+    }
+
+    private void requireProjectManager(Project project, String username) {
+        User user = findUserByPrincipal(username);
+        WorkspaceMember workspaceMember = workspaceMemberRepository
+                .findByIdWorkspaceIdAndIdUserId(project.getWorkspace().getId(), user.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "You are not a workspace member."));
+        boolean projectOwner = projectMemberRepository.findByIdProjectIdAndIdUserId(project.getId(), user.getId())
+                .map(member -> member.getRole() == UserRole.OWNER)
+                .orElse(false);
+        if (workspaceMember.getRole() != UserRole.OWNER && !projectOwner) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Project owner permission is required.");
+        }
     }
 
     // --- MAPPER HELPERS ---

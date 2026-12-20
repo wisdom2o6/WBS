@@ -5,12 +5,16 @@ import tools.jackson.databind.ObjectMapper;
 import com.wisdom.wbs.dto.DocumentUpdateDTO;
 import com.wisdom.wbs.entity.RoomDocument;
 import com.wisdom.wbs.repository.RoomDocumentRepository;
+import com.wisdom.wbs.repository.RoomRepository;
+import com.wisdom.wbs.repository.ProjectRepository;
+import com.wisdom.wbs.security.RoomPermissionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.security.core.Authentication;
+import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.Instant;
@@ -22,17 +26,32 @@ import java.util.*;
 public class RoomDocumentController {
 
     private final RoomDocumentRepository documentRepository;
+    private final RoomRepository roomRepository;
+    private final ProjectRepository projectRepository;
+    private final RoomPermissionService permissionService;
     private final SimpMessagingTemplate messagingTemplate;
     private final ObjectMapper objectMapper;
 
     @GetMapping("/workspaces/{workspaceId}/documents")
     public List getDocuments(
             @PathVariable UUID workspaceId,
-            @RequestParam(required = false) UUID roomId) {
+            @RequestParam(required = false) UUID roomId,
+            Authentication auth) {
+        permissionService.assertCanReadWorkspace(workspaceId, auth.getName());
+        if (roomId != null) {
+            permissionService.assertCanRead(roomId, auth.getName());
+            requireRoomWorkspace(roomId, workspaceId);
+        }
         List<RoomDocument> docs = (roomId != null)
                 ? documentRepository.findByWorkspaceIdAndRoomIdOrderByUpdatedAtDesc(workspaceId, roomId)
                 : documentRepository.findByWorkspaceIdOrderByUpdatedAtDesc(workspaceId);
-        return docs.stream().map(this::toResponse).toList();
+        return docs.stream()
+                .filter(doc -> doc.getRoomId() != null
+                        ? permissionService.canRead(doc.getRoomId(), auth.getName())
+                        : doc.getProjectId() != null
+                        ? permissionService.canReadProject(doc.getProjectId(), auth.getName())
+                        : permissionService.canReadWorkspace(doc.getWorkspaceId(), auth.getName()))
+                .map(this::toResponse).toList();
     }
 
     @PostMapping("/workspaces/{workspaceId}/documents")
@@ -40,6 +59,7 @@ public class RoomDocumentController {
             @PathVariable UUID workspaceId,
             @RequestBody DocumentUpdateDTO dto,
             Authentication auth) throws Exception {
+        assertCanEditDocument(workspaceId, dto.getProjectId(), dto.getRoomId(), auth.getName());
         RoomDocument doc = RoomDocument.builder()
                 .workspaceId(workspaceId)
                 .projectId(dto.getProjectId())
@@ -57,38 +77,71 @@ public class RoomDocumentController {
     @PutMapping("/documents/{documentId}")
     public ResponseEntity updateDocument(
             @PathVariable UUID documentId,
-            @RequestBody DocumentUpdateDTO dto) throws Exception {
-        return documentRepository.findById(documentId)
-                .map(doc -> {
-                    try {
-                        if (dto.getTitle() != null) doc.setTitle(dto.getTitle());
-                        if (dto.getDescription() != null) doc.setDescription(dto.getDescription());
-                        if (dto.getBlocks() != null) {
-                            doc.setBlocksJson(objectMapper.writeValueAsString(dto.getBlocks()));
-                        }
-                        doc.setUpdatedAt(Instant.now());
-                        return ResponseEntity.ok(toResponse(documentRepository.save(doc)));
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                    }
-                })
-                .orElse(ResponseEntity.notFound().build());
+            @RequestBody DocumentUpdateDTO dto,
+            Authentication auth) throws Exception {
+        RoomDocument doc = getDocument(documentId);
+        assertCanEditDocument(doc.getWorkspaceId(), doc.getProjectId(), doc.getRoomId(), auth.getName());
+        if (dto.getTitle() != null) doc.setTitle(dto.getTitle());
+        if (dto.getDescription() != null) doc.setDescription(dto.getDescription());
+        if (dto.getBlocks() != null) doc.setBlocksJson(objectMapper.writeValueAsString(dto.getBlocks()));
+        doc.setUpdatedAt(Instant.now());
+        return ResponseEntity.ok(toResponse(documentRepository.save(doc)));
     }
 
     @DeleteMapping("/documents/{documentId}")
-    public ResponseEntity<Void> deleteDocument(@PathVariable UUID documentId) {
-        if (!documentRepository.existsById(documentId)) {
-            return ResponseEntity.notFound().build();
-        }
-        documentRepository.deleteById(documentId);
+    public ResponseEntity<Void> deleteDocument(@PathVariable UUID documentId, Authentication auth) {
+        RoomDocument doc = getDocument(documentId);
+        assertCanEditDocument(doc.getWorkspaceId(), doc.getProjectId(), doc.getRoomId(), auth.getName());
+        documentRepository.delete(doc);
         return ResponseEntity.noContent().build();
     }
 
     @MessageMapping("/doc.{documentId}.update")
     public void broadcastDocumentUpdate(
             @DestinationVariable UUID documentId,
-            DocumentUpdateDTO payload) {
+            @Payload DocumentUpdateDTO payload,
+            java.security.Principal principal) {
+        if (principal == null) throw new org.springframework.security.access.AccessDeniedException("Authentication is required.");
+        RoomDocument doc = getDocument(documentId);
+        assertCanEditDocument(doc.getWorkspaceId(), doc.getProjectId(), doc.getRoomId(), principal.getName());
         messagingTemplate.convertAndSend("/topic/doc." + documentId, payload);
+    }
+
+    private RoomDocument getDocument(UUID documentId) {
+        return documentRepository.findById(documentId)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND, "Document does not exist."));
+    }
+
+    private void assertCanEditDocument(UUID workspaceId, UUID projectId, UUID roomId, String username) {
+        permissionService.assertCanEditWorkspace(workspaceId, username);
+        if (roomId != null) {
+            permissionService.assertCanEdit(roomId, username);
+            requireRoomWorkspace(roomId, workspaceId);
+        } else if (projectId != null) {
+            requireProjectWorkspace(projectId, workspaceId);
+            permissionService.assertCanEditProject(projectId, username);
+        }
+    }
+
+    private void requireRoomWorkspace(UUID roomId, UUID workspaceId) {
+        boolean belongsToWorkspace = roomRepository.findById(roomId)
+                .map(room -> room.getProject().getWorkspace().getId().equals(workspaceId))
+                .orElse(false);
+        if (!belongsToWorkspace) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.NOT_FOUND, "Room does not exist in this workspace.");
+        }
+    }
+
+    private void requireProjectWorkspace(UUID projectId, UUID workspaceId) {
+        boolean belongsToWorkspace = projectRepository.findById(projectId)
+                .map(project -> project.getWorkspace().getId().equals(workspaceId))
+                .orElse(false);
+        if (!belongsToWorkspace) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.NOT_FOUND, "Project does not exist in this workspace.");
+        }
     }
 
     private Map<String, Object> toResponse(RoomDocument doc) {
