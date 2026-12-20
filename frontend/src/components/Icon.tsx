@@ -32,6 +32,7 @@ const paths: Record<string, string> = {
   mail: "M2 4h20v16H2z m0 1 10 8L22 5",
   list: "M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01",
   filter: "M3 5h18 M6 12h12 M9 19h6",
+  sparkles: "M12 2l1.9 5.8L20 10l-6.1 2.2L12 18l-1.9-5.8L4 10l6.1-2.2L12 2z M19 15v6 M16 18h6",
   star: "m12 2 3 6 7 1-5 5 1 8-6-4-6 4 1-8-5-5 7-1z",
   chat: "M21 3H3v15h5l4 4 4-4h5z M7 8h10 M7 12h6",
   upload: "M12 16V2 m-5 5 5-5 5 5 M3 15v6h18v-6",

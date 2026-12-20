@@ -28,6 +28,9 @@ import {
   useToast,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { DocumentAiDialog } from "../components/DocumentAiDialog";
+import { applyAiText } from "../services/documentAi";
+import type { AiSelection, AiScope } from "../services/documentAi";
 import {
   Breadcrumbs,
   MenuDivider,
@@ -765,6 +768,7 @@ function DocumentEditor({
   const [mode, setMode] = useState<"edit" | "preview">(readOnly ? "preview" : "edit");
   const preview = readOnly || mode === "preview";
   const [selected, setSelected] = useState<string | null>(null);
+  const [aiSession, setAiSession] = useState<{ captured: Document; selection: AiSelection | null } | null>(null);
   const [save, setSave] = useState<SyncState>(demo ? "local" : "connecting");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -995,6 +999,26 @@ function DocumentEditor({
       field.setSelectionRange(start + before.length, start + before.length + inner.length);
     }, 0);
   };
+  const openAi = () => {
+    const captured = structuredClone(latestDocRef.current);
+    const block = captured.blocks.find((item) => item.id === selected);
+    const field = block && editor.current?.querySelector<HTMLTextAreaElement>(
+      `[data-block="${CSS.escape(block.id)}"]`,
+    );
+    const selection: AiSelection | null = block && field && field.value === block.text &&
+      field.selectionStart < field.selectionEnd && field.value.slice(field.selectionStart, field.selectionEnd).trim()
+      ? { blockId: block.id, kind: block.kind, original: block.text, start: field.selectionStart, end: field.selectionEnd }
+      : null;
+    setAiSession({ captured, selection });
+  };
+  const applyAi = (scope: AiScope, text: string, operation: "insert" | "replace") => {
+    if (!aiSession || readOnly || preview || demo) throw new Error("Editing is unavailable.");
+    const blocks = applyAiText(latestDocRef.current, aiSession.captured, aiSession.selection,
+      scope, text, operation, () => crypto.randomUUID());
+    update({ blocks });
+    setAiSession(null);
+    toast("AI text applied to the document.");
+  };
   const openMenu = (
     mode: "insert" | "convert" | "slash",
     blockId: string | null,
@@ -1190,6 +1214,9 @@ function DocumentEditor({
               onClick={(e) => openMenu("insert", selected, e.currentTarget)}
             >
               Insert block
+            </Button>
+            <Button variant="secondary" icon="sparkles" onMouseDown={(e) => e.preventDefault()} onClick={openAi}>
+              Ask AI
             </Button>
             <span className="small-text muted">
               Markdown formatting · Local draft · No live co-editing
@@ -1585,6 +1612,11 @@ function DocumentEditor({
           </div>,
           document.body,
         )}
+      {aiSession && !readOnly && !preview && (
+        <DocumentAiDialog captured={aiSession.captured} selection={aiSession.selection}
+          demo={demo} apiBase={API_BASE} headers={authHeaders}
+          onClose={() => setAiSession(null)} onApply={applyAi} />
+      )}
       {libraryFor && (
         <Modal title="Insert from media library" onClose={() => setLibraryFor(null)} wide>
           <div className="canvas-library">

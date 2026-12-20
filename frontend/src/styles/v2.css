@@ -3814,3 +3814,18 @@ a.summary-stat:hover:after {
   flex-direction: column;
   gap: 10px;
 }
+/* WBS AI Documents — uses the existing editor's modal and form tokens. */
+.document-ai-dialog .document-ai-consent {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.document-ai-consent input { flex-shrink: 0; margin-top: 3px; }
+.document-ai-source summary { cursor: pointer; font-size: 13px; }
+.document-ai-source pre {
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px;
+  overflow: auto; font: inherit; font-size: 13px; margin: 8px 0 0;
+}
+.document-ai-actions { flex-wrap: wrap; }
