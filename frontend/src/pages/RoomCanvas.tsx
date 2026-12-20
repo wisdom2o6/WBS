@@ -167,18 +167,38 @@ async function toChatMessage(
   return {
     id: item.id === undefined ? undefined : String(item.id),
     clientMessageId: item.clientMessageId,
+    senderId: item.senderId,
     senderUsername: sender,
     message: item.deleted ? "[Tin nhắn đã bị xóa]" : plain,
     timestamp: formatChatTime(item.timestamp),
-    replyToId: item.replyToId,
-    replyTo: replyPreview,
-    pinned: item.pinned,
-    edited: item.edited,
+    replyToId: item.deleted ? undefined : item.replyToId,
+    replyTo: item.deleted ? undefined : replyPreview,
+    pinned: item.deleted ? false : item.pinned,
+    edited: item.deleted ? false : item.edited,
     deleted: item.deleted,
-    reactions: item.reactions || [],
-    attachment: mappedAttachment,
-    attachmentUrl: item.attachmentUrl,
+    reactions: item.deleted ? [] : item.reactions || [],
+    attachment: item.deleted ? undefined : mappedAttachment,
+    attachmentUrl: item.deleted ? undefined : item.attachmentUrl,
   };
+}
+
+function mergeChatMessages(
+  existing: ChatMessage[],
+  incoming: ChatMessage[],
+  prepend = false,
+): ChatMessage[] {
+  const result = prepend ? [...incoming, ...existing] : [...existing, ...incoming];
+  const seenIds = new Set<string>();
+  const seenClientIds = new Set<string>();
+  const deduped: ChatMessage[] = [];
+  for (const m of result) {
+    if (m.id && seenIds.has(m.id)) continue;
+    if (m.clientMessageId && seenClientIds.has(m.clientMessageId)) continue;
+    if (m.id) seenIds.add(m.id);
+    if (m.clientMessageId) seenClientIds.add(m.clientMessageId);
+    deduped.push(m);
+  }
+  return deduped;
 }
 
 export const API =
@@ -726,18 +746,34 @@ export const RoomCanvas: React.FC<{
           }
         });
 
-        // 4. Subscribe Room Chat — reconcile optimistic messages
+        // 4. Subscribe Room Chat — reconcile optimistic messages without duplicates
         client.subscribe(`/topic/room/${roomId}/chat`, (message) => {
           void (async () => {
             try {
               const raw = JSON.parse(message.body) as ChatApiMessage;
               const chatMessage = await toChatMessage(raw, roomId);
+              if (!active) return;
               setMessages((prev) => {
+                if (chatMessage.id && prev.some((m) => m.id === chatMessage.id)) {
+                  return prev.map((m) =>
+                    m.id === chatMessage.id
+                      ? {
+                          ...m,
+                          ...chatMessage,
+                          replyTo: chatMessage.replyTo || m.replyTo,
+                          attachment: chatMessage.attachment || m.attachment,
+                          status: undefined,
+                        }
+                      : m,
+                  );
+                }
                 const index = prev.findIndex(
                   (m) =>
                     (raw.clientMessageId &&
                       m.clientMessageId === raw.clientMessageId) ||
-                    (m.status === "sending" && m.message === chatMessage.message),
+                    (m.status === "sending" &&
+                      m.message === chatMessage.message &&
+                      (!m.senderId || !chatMessage.senderId || m.senderId === chatMessage.senderId)),
                 );
                 if (index >= 0) {
                   return prev.map((m, i) =>
@@ -746,17 +782,15 @@ export const RoomCanvas: React.FC<{
                           ...chatMessage,
                           replyTo: chatMessage.replyTo || m.replyTo,
                           attachment: chatMessage.attachment || m.attachment,
+                          status: undefined,
                         }
                       : m,
                   );
                 }
-                if (chatMessage.id && prev.some((m) => m.id === chatMessage.id)) {
-                  return prev;
-                }
                 return [...prev, chatMessage];
               });
             } catch (error) {
-              setCanvasError(errorMessage(error));
+              if (active) setCanvasError(errorMessage(error));
             }
           })();
         });
@@ -770,18 +804,37 @@ export const RoomCanvas: React.FC<{
                 payload: ChatApiMessage;
               };
               const updated = await toChatMessage(event.payload, roomId);
-              if (!updated.id) return;
+              if (!active || !updated.id) return;
               setMessages((prev) =>
-                prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)),
+                prev.map((m) => {
+                  if (m.id !== updated.id) return m;
+                  if (event.type === "DELETED" || updated.deleted) {
+                    return {
+                      ...m,
+                      ...updated,
+                      deleted: true,
+                      pinned: false,
+                      edited: false,
+                      message: "[Tin nhắn đã bị xóa]",
+                      reactions: [],
+                      attachment: undefined,
+                      attachmentUrl: undefined,
+                      replyTo: undefined,
+                      replyToId: undefined,
+                    };
+                  }
+                  return { ...m, ...updated };
+                }),
               );
             } catch (error) {
-              setCanvasError(errorMessage(error));
+              if (active) setCanvasError(errorMessage(error));
             }
           })();
         });
 
         // 6. Subscribe Typing Indicator
         client.subscribe(`/topic/room/${roomId}/typing`, (message) => {
+          if (!active) return;
           const data = JSON.parse(message.body) as {
             username?: string;
             typing?: boolean;
@@ -795,6 +848,7 @@ export const RoomCanvas: React.FC<{
         });
       },
       onWebSocketClose: () => {
+        if (!active) return;
         setConnected(false);
         setConn((prev) => (prev === "failed" ? prev : "reconnecting"));
         setMessages((prev) =>
@@ -804,6 +858,7 @@ export const RoomCanvas: React.FC<{
         );
       },
       onStompError: () => {
+        if (!active) return;
         setConnected(false);
         setConn("failed");
         setCanvasError(
@@ -812,10 +867,12 @@ export const RoomCanvas: React.FC<{
       },
     });
 
+    let active = true;
     client.activate();
     stompClientRef.current = client;
     return () => {
-      client.deactivate();
+      active = false;
+      void client.deactivate();
     };
   }, [roomId, token, user?.username, demo]);
 
@@ -839,7 +896,7 @@ export const RoomCanvas: React.FC<{
           ),
         );
         if (active) {
-          setMessages(history);
+          setMessages((prev) => mergeChatMessages(prev, history, true));
           setHasMoreHistory(history.length >= 50);
         }
       })
@@ -1135,7 +1192,7 @@ export const RoomCanvas: React.FC<{
       const older = await Promise.all(
         (list as ChatApiMessage[]).map((item) => toChatMessage(item, roomId)),
       );
-      setMessages((prev) => [...older, ...prev]);
+      setMessages((prev) => mergeChatMessages(prev, older, true));
       setHasMoreHistory(older.length >= 50);
     } catch (err) {
       toast(errorMessage(err), true);
@@ -1182,8 +1239,11 @@ export const RoomCanvas: React.FC<{
     }
   };
 
-  const handleEditMessage = async (messageId: string, newPlainText: string) => {
-    if (demo || !roomId || !token || !newPlainText.trim()) return;
+  const handleEditMessage = async (
+    messageId: string,
+    newPlainText: string,
+  ): Promise<boolean> => {
+    if (demo || !roomId || !token || !newPlainText.trim()) return false;
     try {
       const encrypted = await encryptMessage(newPlainText.trim(), roomId);
       await axios.patch(
@@ -1191,20 +1251,24 @@ export const RoomCanvas: React.FC<{
         { message: encrypted },
         { headers: authHeaders },
       );
+      return true;
     } catch (err) {
       toast(errorMessage(err), true);
+      return false;
     }
   };
 
-  const handleDeleteMessage = async (messageId: string) => {
-    if (demo || !roomId || !token) return;
+  const handleDeleteMessage = async (messageId: string): Promise<boolean> => {
+    if (demo || !roomId || !token) return false;
     try {
       await axios.delete(
         `${API}/api/v1/rooms/${roomId}/messages/${messageId}`,
         { headers: authHeaders },
       );
+      return true;
     } catch (err) {
       toast(errorMessage(err), true);
+      return false;
     }
   };
 

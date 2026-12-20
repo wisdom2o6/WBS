@@ -14,6 +14,7 @@ import {
   Modal,
   Notice,
   Select,
+  Textarea,
   useToast,
 } from "../components/ui";
 import {
@@ -25,7 +26,8 @@ import {
 import { roleDescriptions } from "../services/permissions";
 import { Icon } from "../components/Icon";
 import { errorMessage, projectMemberService, workspaceService } from "../services/workspace";
-import type { Member } from "../types/workspace";
+import { notificationService, taskService } from "../services/notificationsAndTasks";
+import type { Member, Task } from "../types/workspace";
 
 const API_BASE = (
   import.meta.env.VITE_API_URL || "https://wbs-s6f8.onrender.com"
@@ -258,16 +260,21 @@ export function Members() {
                     <Button variant="ghost" onClick={() => setLeaving(true)}>
                       Leave
                     </Button>
-                  ) : editable ? (
-                    <IconButton
-                      icon="trash"
-                      label={`Remove ${m.fullName}`}
-                      onClick={() => setRemoving(m)}
-                    />
-                  ) : assignable ? (
-                    <Button onClick={() => setAssigningMember(m)}>
-                      Phân công
-                    </Button>
+                  ) : editable || assignable ? (
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      {assignable && (
+                        <Button onClick={() => setAssigningMember(m)}>
+                          Phân công
+                        </Button>
+                      )}
+                      {editable && (
+                        <IconButton
+                          icon="trash"
+                          label={`Remove ${m.fullName}`}
+                          onClick={() => setRemoving(m)}
+                        />
+                      )}
+                    </div>
                   ) : (
                     <span />
                   )}
@@ -1053,15 +1060,109 @@ export function ProjectMembersModal({
 }
 
 export function Tasks() {
-  const { tasks, setTasks, demo, workspace } = useWorkspace();
+  const { tasks, setTasks, demo, workspace, members, can, setNotifications } = useWorkspace();
+  const { user } = useAuth();
+  const toast = useToast();
   const [filter, setFilter] = useState("all");
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [project, setProject] = useState(workspace?.projects[0]?.name || "");
+  const [assigneeId, setAssigneeId] = useState("");
+  const [priority, setPriority] = useState<"NORMAL" | "IMPORTANT">("NORMAL");
   const [due, setDue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reportingTask, setReportingTask] = useState<Task | null>(null);
+  const [completionNote, setCompletionNote] = useState("");
+
   const items = tasks.filter(
-    (t) => filter === "all" || (filter === "open" ? !t.done : t.done),
+    (t) =>
+      filter === "all" ||
+      (filter === "open"
+        ? !t.done
+        : filter === "important"
+          ? t.priority === "IMPORTANT"
+          : t.done),
   );
+
+  const handleToggleDone = async (t: Task) => {
+    if (!t.done) {
+      setCompletionNote("");
+      setReportingTask(t);
+      return;
+    }
+    if (demo) {
+      setTasks((prev) =>
+        prev.map((task) =>
+          task.id === t.id ? { ...task, done: false, status: "OPEN" } : task,
+        ),
+      );
+      return;
+    }
+    try {
+      const updated = await taskService.reopen(t.id);
+      setTasks((prev) =>
+        prev.map((task) => (task.id === t.id ? updated : task)),
+      );
+      toast("Đã mở lại công việc.");
+    } catch (err) {
+      toast(errorMessage(err), true);
+    }
+  };
+
+  const handleConfirmComplete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportingTask) return;
+    setBusy(true);
+    try {
+      if (demo) {
+        const actorName = "Alex Morgan";
+        setTasks((prev) =>
+          prev.map((task) =>
+            task.id === reportingTask.id
+              ? {
+                  ...task,
+                  done: true,
+                  status: "COMPLETED",
+                  completionNote: completionNote.trim() || undefined,
+                }
+              : task,
+          ),
+        );
+        setNotifications((prev) => [
+          {
+            id: crypto.randomUUID(),
+            workspaceId: workspace?.id,
+            senderName: actorName,
+            type: "TASK_COMPLETED",
+            priority: "IMPORTANT",
+            title: `Báo cáo hoàn thành task: ${reportingTask.title}`,
+            detail: `${actorName} đã báo cáo hoàn thành task "${reportingTask.title}"${completionNote.trim() ? `. Ghi chú: ${completionNote.trim()}` : "."}`,
+            path: "/tasks",
+            read: false,
+            time: "Vừa xong",
+          },
+          ...prev,
+        ]);
+      } else {
+        const updated = await taskService.complete(
+          reportingTask.id,
+          completionNote.trim(),
+        );
+        setTasks((prev) =>
+          prev.map((task) => (task.id === reportingTask.id ? updated : task)),
+        );
+      }
+      toast("Đã báo cáo hoàn thành công việc cho Owner.");
+      setReportingTask(null);
+      setCompletionNote("");
+    } catch (err) {
+      toast(errorMessage(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="page">
       <div className="page-heading">
@@ -1070,30 +1171,45 @@ export function Tasks() {
           <Heading level={1}>
             My tasks<span className="blue-text">.</span>
           </Heading>
-          <p>Small steps. Meaningful progress.</p>
+          <p>
+            {can.manageMembers
+              ? "Giao việc cho thành viên và theo dõi báo cáo hoàn thành theo thời gian thực."
+              : "Xem công việc được giao và báo cáo tiến độ hoàn thành cho Owner."}
+          </p>
         </div>
         <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
-          Add {demo ? "demo " : "local "}task
+          {can.manageMembers ? "Giao task mới" : demo ? "Add demo task" : "Tạo task"}
         </Button>
       </div>
-      <Notice>
-        {demo
-          ? "Sample task list. Changes are local to this demo session."
-          : "Tasks are local to this session. There is no task persistence or assignment API in the current backend."}
-      </Notice>
+      {demo && (
+        <Notice>
+          Sample task list. Changes are local to this demo session.
+        </Notice>
+      )}
       <div className="tabs">
-        {["all", "open", "completed"].map((f) => (
+        {[
+          { key: "all", label: "All" },
+          { key: "open", label: "Open" },
+          { key: "important", label: "Quan trọng" },
+          { key: "completed", label: "Completed" },
+        ].map((f) => (
           <Button
-            key={f}
+            key={f.key}
             variant="ghost"
-            className={f === filter ? "active" : ""}
-            onClick={() => setFilter(f)}
+            className={f.key === filter ? "active" : ""}
+            onClick={() => setFilter(f.key)}
           >
-            {f[0].toUpperCase() + f.slice(1)}
+            {f.label}
             <span className="tab-count">
               {
                 tasks.filter(
-                  (t) => f === "all" || (f === "open" ? !t.done : t.done),
+                  (t) =>
+                    f.key === "all" ||
+                    (f.key === "open"
+                      ? !t.done
+                      : f.key === "important"
+                        ? t.priority === "IMPORTANT"
+                        : t.done),
                 ).length
               }
             </span>
@@ -1107,17 +1223,41 @@ export function Tasks() {
               type="checkbox"
               aria-label={`Complete ${t.title}`}
               checked={t.done}
-              onChange={() =>
-                setTasks((prev) =>
-                  prev.map((task) =>
-                    task.id === t.id ? { ...task, done: !task.done } : task,
-                  ),
-                )
-              }
+              onChange={() => void handleToggleDone(t)}
             />
             <div>
-              <strong>{t.title}</strong>
-              <small>{t.project || "Personal task"}</small>
+              <strong style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                {t.title}
+                {t.priority === "IMPORTANT" && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: "1px 7px",
+                      borderRadius: 999,
+                      background: "rgba(220, 38, 38, 0.12)",
+                      color: "#dc2626",
+                    }}
+                  >
+                    Quan trọng
+                  </span>
+                )}
+              </strong>
+              <small>
+                {t.project || "Personal task"}
+                {t.assigneeName ? ` · Giao cho: ${t.assigneeName}` : ""}
+                {t.createdByName ? ` · Người giao: ${t.createdByName}` : ""}
+              </small>
+              {t.description && (
+                <small style={{ display: "block", marginTop: 2 }}>
+                  {t.description}
+                </small>
+              )}
+              {t.done && t.completionNote && (
+                <small style={{ display: "block", marginTop: 2, color: "#15803d" }}>
+                  Báo cáo hoàn thành: {t.completionNote}
+                </small>
+              )}
             </div>
             <span
               className={
@@ -1128,13 +1268,40 @@ export function Tasks() {
             >
               {t.due}
             </span>
-            <IconButton
-              icon="trash"
-              label={`Delete ${t.title}`}
-              onClick={() =>
-                setTasks((prev) => prev.filter((task) => task.id !== t.id))
-              }
-            />
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              {!t.done && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setCompletionNote("");
+                    setReportingTask(t);
+                  }}
+                >
+                  Báo cáo xong
+                </Button>
+              )}
+              {(demo ||
+                can.manageMembers ||
+                t.createdById === (user?.id || user?.userId)) && (
+                <IconButton
+                  icon="trash"
+                  label={`Delete ${t.title}`}
+                  onClick={async () => {
+                    if (demo) {
+                      setTasks((prev) => prev.filter((task) => task.id !== t.id));
+                      return;
+                    }
+                    try {
+                      await taskService.remove(t.id);
+                      setTasks((prev) => prev.filter((task) => task.id !== t.id));
+                      toast("Đã xóa công việc.");
+                    } catch (err) {
+                      toast(errorMessage(err), true);
+                    }
+                  }}
+                />
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -1146,31 +1313,86 @@ export function Tasks() {
         />
       )}
       {adding && (
-        <Modal title="Add a local task" onClose={() => setAdding(false)}>
+        <Modal
+          title={can.manageMembers ? "Giao công việc mới" : "Tạo công việc mới"}
+          onClose={() => setAdding(false)}
+        >
           <form
             className="form-stack"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              setTasks((prev) => [
-                ...prev,
-                {
-                  id: crypto.randomUUID(),
-                  workspaceId: workspace?.id,
-                  title: title.trim(),
-                  project,
-                  due: due || "No due date",
-                  done: false,
-                },
-              ]);
-              setTitle("");
-              setAdding(false);
+              if (!title.trim()) return;
+              setBusy(true);
+              try {
+                const selectedProject = workspace?.projects.find(
+                  (p) => p.name === project,
+                );
+                const selectedMember = members.find(
+                  (m) => m.userId === assigneeId,
+                );
+                if (demo) {
+                  setTasks((prev) => [
+                    {
+                      id: crypto.randomUUID(),
+                      workspaceId: workspace?.id,
+                      projectId: selectedProject?.id,
+                      title: title.trim(),
+                      description: description.trim() || undefined,
+                      project,
+                      assigneeId: assigneeId || undefined,
+                      assigneeName: selectedMember?.fullName,
+                      createdByName: "Alex Morgan",
+                      priority,
+                      due: due || "No due date",
+                      done: false,
+                      status: "OPEN",
+                    },
+                    ...prev,
+                  ]);
+                } else if (workspace?.id) {
+                  const created = await taskService.create(workspace.id, {
+                    title: title.trim(),
+                    description: description.trim() || undefined,
+                    projectId: selectedProject?.id,
+                    project,
+                    assigneeId: assigneeId || undefined,
+                    due: due || "No due date",
+                    priority,
+                  });
+                  setTasks((prev) => [created, ...prev]);
+                }
+                toast(
+                  assigneeId
+                    ? "Đã giao task và gửi thông báo cho thành viên."
+                    : "Đã tạo công việc mới.",
+                );
+                setTitle("");
+                setDescription("");
+                setAssigneeId("");
+                setPriority("NORMAL");
+                setDue("");
+                setAdding(false);
+              } catch (err) {
+                toast(errorMessage(err), true);
+              } finally {
+                setBusy(false);
+              }
             }}
           >
-            <Field label="What needs to happen?">
+            <Field label="Tiêu đề công việc">
               <Input
                 required
+                placeholder="Ví dụ: Hoàn thiện giao diện chat"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+              />
+            </Field>
+            <Field label="Mô tả chi tiết (không bắt buộc)">
+              <Textarea
+                rows={3}
+                placeholder="Yêu cầu cụ thể, tài liệu liên quan…"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
               />
             </Field>
             <Field label="Project">
@@ -1186,6 +1408,32 @@ export function Tasks() {
                 ))}
               </Select>
             </Field>
+            {can.manageMembers && (
+              <Field label="Giao cho thành viên (tự động gửi thông báo)">
+                <Select
+                  value={assigneeId}
+                  onChange={(e) => setAssigneeId(e.target.value)}
+                >
+                  <option value="">-- Không chỉ định (Tự làm) --</option>
+                  {members.map((m) => (
+                    <option key={m.userId} value={m.userId}>
+                      {m.fullName} ({m.email})
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+            <Field label="Mức độ ưu tiên">
+              <Select
+                value={priority}
+                onChange={(e) =>
+                  setPriority(e.target.value as "NORMAL" | "IMPORTANT")
+                }
+              >
+                <option value="NORMAL">Bình thường</option>
+                <option value="IMPORTANT">Quan trọng</option>
+              </Select>
+            </Field>
             <Field label="Due date">
               <Input
                 type="date"
@@ -1194,8 +1442,36 @@ export function Tasks() {
               />
             </Field>
             <div className="modal-actions">
-              <Button type="submit" variant="primary">
-                Add task
+              <Button onClick={() => setAdding(false)}>Hủy</Button>
+              <Button type="submit" variant="primary" loading={busy}>
+                {can.manageMembers && assigneeId ? "Giao task" : "Add task"}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {reportingTask && (
+        <Modal
+          title="Báo cáo hoàn thành công việc"
+          onClose={() => setReportingTask(null)}
+        >
+          <form className="form-stack" onSubmit={handleConfirmComplete}>
+            <p className="dialog-intro">
+              Xác nhận đã hoàn thành <strong>{reportingTask.title}</strong>. Hệ
+              thống sẽ gửi thông báo quan trọng báo cáo cho Owner.
+            </p>
+            <Field label="Ghi chú báo cáo (không bắt buộc)">
+              <Textarea
+                rows={3}
+                placeholder="Tóm tắt kết quả hoặc link kiểm tra…"
+                value={completionNote}
+                onChange={(e) => setCompletionNote(e.target.value)}
+              />
+            </Field>
+            <div className="modal-actions">
+              <Button onClick={() => setReportingTask(null)}>Hủy</Button>
+              <Button type="submit" variant="primary" loading={busy}>
+                Gửi báo cáo hoàn thành
               </Button>
             </div>
           </form>
@@ -1206,9 +1482,100 @@ export function Tasks() {
 }
 
 export function Notifications() {
-  const { notifications, setNotifications, demo, base } = useWorkspace();
+  const { notifications, setNotifications, demo, base, workspace, members, can } =
+    useWorkspace();
+  const toast = useToast();
   const [filter, setFilter] = useState("all");
-  const items = notifications.filter((n) => filter !== "unread" || !n.read);
+  const [composing, setComposing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [detail, setDetail] = useState("");
+  const [target, setTarget] = useState<"ALL" | "USER">("ALL");
+  const [priority, setPriority] = useState<"NORMAL" | "IMPORTANT">("IMPORTANT");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const items = notifications.filter((n) => {
+    if (filter === "unread") return !n.read;
+    if (filter === "important") return n.priority === "IMPORTANT";
+    if (filter === "tasks")
+      return n.type === "TASK_ASSIGNED" || n.type === "TASK_COMPLETED";
+    return true;
+  });
+
+  const toggleRecipient = (userId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(userId)
+        ? prev.filter((id) => id !== userId)
+        : [...prev, userId],
+    );
+  };
+
+  const handleSendAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !detail.trim()) return;
+    if (target === "USER" && selectedIds.length === 0) {
+      toast("Vui lòng chọn ít nhất một thành viên nhận thông báo.", true);
+      return;
+    }
+    setBusy(true);
+    try {
+      if (demo) {
+        const recipientsLabel =
+          target === "ALL"
+            ? "toàn bộ thành viên"
+            : members
+                .filter((m) => selectedIds.includes(m.userId))
+                .map((m) => m.fullName)
+                .join(", ");
+        setNotifications((prev) => [
+          {
+            id: crypto.randomUUID(),
+            workspaceId: workspace?.id,
+            senderName: "Alex Morgan",
+            type: target === "ALL" ? "ANNOUNCEMENT" : "DIRECT_MESSAGE",
+            priority,
+            title: title.trim(),
+            detail: `${detail.trim()} (Gửi tới: ${recipientsLabel})`,
+            path: "/notifications",
+            read: false,
+            time: "Vừa xong",
+          },
+          ...prev,
+        ]);
+      } else if (workspace?.id) {
+        const created = await notificationService.sendAnnouncement(
+          workspace.id,
+          {
+            title: title.trim(),
+            detail: detail.trim(),
+            target,
+            priority,
+            recipientIds: target === "USER" ? selectedIds : undefined,
+          },
+        );
+        if (created.length) {
+          setNotifications((prev) => {
+            const mine = created.filter(
+              (c) => !prev.some((existing) => existing.id === c.id),
+            );
+            return [...mine.slice(0, 1), ...prev];
+          });
+        }
+      }
+      toast("Đã gửi thông báo.");
+      setTitle("");
+      setDetail("");
+      setTarget("ALL");
+      setPriority("IMPORTANT");
+      setSelectedIds([]);
+      setComposing(false);
+    } catch (err) {
+      toast(errorMessage(err), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="page">
       <div className="page-heading">
@@ -1217,33 +1584,55 @@ export function Notifications() {
           <Heading level={1}>
             Notifications<span className="blue-text">.</span>
           </Heading>
-          <p>The updates that matter, without the noise.</p>
+          <p>
+            Thông báo quan trọng từ Owner, phân công task và báo cáo hoàn thành
+            công việc.
+          </p>
         </div>
-        <Button
-          icon="check"
-          disabled={!notifications.some((n) => !n.read)}
-          onClick={() =>
-            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-          }
-        >
-          Mark all as read
-        </Button>
-      </div>
-      {!demo && (
-        <Notice>
-          Notification delivery is not integrated with the current backend. Live
-          room chat remains available inside each room.
-        </Notice>
-      )}
-      <div className="tabs">
-        {["all", "unread"].map((f) => (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {can.manageMembers && (
+            <Button
+              variant="primary"
+              icon="send"
+              onClick={() => setComposing(true)}
+            >
+              Gửi thông báo
+            </Button>
+          )}
           <Button
-            key={f}
-            variant="ghost"
-            className={filter === f ? "active" : ""}
-            onClick={() => setFilter(f)}
+            icon="check"
+            disabled={!notifications.some((n) => !n.read)}
+            onClick={async () => {
+              setNotifications((prev) =>
+                prev.map((n) => ({ ...n, read: true })),
+              );
+              if (!demo && workspace?.id) {
+                try {
+                  await notificationService.markAllRead(workspace.id);
+                } catch (err) {
+                  toast(errorMessage(err), true);
+                }
+              }
+            }}
           >
-            {f[0].toUpperCase() + f.slice(1)}
+            Mark all as read
+          </Button>
+        </div>
+      </div>
+      <div className="tabs">
+        {[
+          { key: "all", label: "All" },
+          { key: "unread", label: "Unread" },
+          { key: "important", label: "Quan trọng" },
+          { key: "tasks", label: "Công việc" },
+        ].map((f) => (
+          <Button
+            key={f.key}
+            variant="ghost"
+            className={filter === f.key ? "active" : ""}
+            onClick={() => setFilter(f.key)}
+          >
+            {f.label}
           </Button>
         ))}
       </div>
@@ -1252,46 +1641,97 @@ export function Notifications() {
           <div
             className={`notification-row ${n.read ? "" : "unread"}`}
             key={n.id}
+            style={
+              n.priority === "IMPORTANT"
+                ? { borderLeft: "3px solid #dc2626" }
+                : undefined
+            }
           >
             <span className="notification-icon">
               <Icon
                 name={
-                  n.type === "mention"
-                    ? "chat"
-                    : n.type === "document"
-                      ? "file"
-                      : "users"
+                  n.type === "TASK_ASSIGNED" || n.type === "TASK_COMPLETED"
+                    ? "tasks"
+                    : n.type === "mention"
+                      ? "chat"
+                      : n.type === "document"
+                        ? "file"
+                        : n.priority === "IMPORTANT"
+                          ? "alert"
+                          : "bell"
                 }
               />
             </span>
             <Link
               to={`${base}${n.path}`}
-              onClick={() =>
+              onClick={() => {
                 setNotifications((prev) =>
                   prev.map((item) =>
                     item.id === n.id ? { ...item, read: true } : item,
                   ),
-                )
-              }
+                );
+                if (!demo && !n.read) {
+                  void notificationService.markRead(n.id, true).catch(() => {});
+                }
+              }}
             >
-              <strong>{n.title}</strong>
+              <strong style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                {n.title}
+                {n.priority === "IMPORTANT" && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: "1px 7px",
+                      borderRadius: 999,
+                      background: "rgba(220, 38, 38, 0.12)",
+                      color: "#dc2626",
+                    }}
+                  >
+                    Quan trọng
+                  </span>
+                )}
+              </strong>
               <p>{n.detail}</p>
               <small>
+                {n.senderName ? `Từ: ${n.senderName} · ` : ""}
                 {n.time}
                 {demo ? " · Sample notification" : ""}
               </small>
             </Link>
-            <IconButton
-              icon={n.read ? "refresh" : "check"}
-              label={n.read ? "Mark unread" : "Mark as read"}
-              onClick={() =>
-                setNotifications((prev) =>
-                  prev.map((item) =>
-                    item.id === n.id ? { ...item, read: !item.read } : item,
-                  ),
-                )
-              }
-            />
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+              <IconButton
+                icon={n.read ? "refresh" : "check"}
+                label={n.read ? "Mark unread" : "Mark as read"}
+                onClick={() => {
+                  const nextRead = !n.read;
+                  setNotifications((prev) =>
+                    prev.map((item) =>
+                      item.id === n.id ? { ...item, read: nextRead } : item,
+                    ),
+                  );
+                  if (!demo) {
+                    void notificationService.markRead(n.id, nextRead).catch(() => {});
+                  }
+                }}
+              />
+              <IconButton
+                icon="trash"
+                label="Delete notification"
+                onClick={async () => {
+                  setNotifications((prev) =>
+                    prev.filter((item) => item.id !== n.id),
+                  );
+                  if (!demo) {
+                    try {
+                      await notificationService.remove(n.id);
+                    } catch (err) {
+                      toast(errorMessage(err), true);
+                    }
+                  }
+                }}
+              />
+            </div>
             {!n.read && <span className="unread-dot" />}
           </div>
         ))}
@@ -1300,12 +1740,84 @@ export function Notifications() {
         <EmptyState
           icon="bell"
           title="You’re all caught up"
-          description={
-            demo
-              ? "No unread updates. A little room to focus."
-              : "No notification service is connected yet."
-          }
+          description="Chưa có thông báo nào trong mục này."
         />
+      )}
+      {composing && can.manageMembers && (
+        <Modal
+          title="Gửi thông báo quan trọng"
+          onClose={() => setComposing(false)}
+        >
+          <form className="form-stack" onSubmit={handleSendAnnouncement}>
+            <Field label="Đối tượng nhận">
+              <Select
+                value={target}
+                onChange={(e) => setTarget(e.target.value as "ALL" | "USER")}
+              >
+                <option value="ALL">Toàn bộ thành viên trong Workspace</option>
+                <option value="USER">Chọn từng người cụ thể</option>
+              </Select>
+            </Field>
+            {target === "USER" && (
+              <Field label={`Chọn người nhận (${selectedIds.length})`}>
+                <div className="task-list">
+                  {members.map((m) => (
+                    <label
+                      className="task-row"
+                      key={m.userId}
+                      style={{ cursor: "pointer" }}
+                    >
+                      <Input
+                        type="checkbox"
+                        checked={selectedIds.includes(m.userId)}
+                        onChange={() => toggleRecipient(m.userId)}
+                      />
+                      <div>
+                        <strong>{m.fullName}</strong>
+                        <small>{m.email}</small>
+                      </div>
+                      <RoleBadge role={m.role} />
+                    </label>
+                  ))}
+                </div>
+              </Field>
+            )}
+            <Field label="Mức độ">
+              <Select
+                value={priority}
+                onChange={(e) =>
+                  setPriority(e.target.value as "NORMAL" | "IMPORTANT")
+                }
+              >
+                <option value="IMPORTANT">Quan trọng</option>
+                <option value="NORMAL">Bình thường</option>
+              </Select>
+            </Field>
+            <Field label="Tiêu đề">
+              <Input
+                required
+                placeholder="Ví dụ: Deadline nộp bản thiết kế tuần này"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </Field>
+            <Field label="Nội dung thông báo">
+              <Textarea
+                required
+                rows={4}
+                placeholder="Nhập nội dung chi tiết cần thông báo…"
+                value={detail}
+                onChange={(e) => setDetail(e.target.value)}
+              />
+            </Field>
+            <div className="modal-actions">
+              <Button onClick={() => setComposing(false)}>Hủy</Button>
+              <Button type="submit" variant="primary" loading={busy}>
+                Gửi thông báo
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );

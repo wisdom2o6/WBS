@@ -128,8 +128,14 @@ public class RoomChatService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền xóa tin nhắn này");
         }
 
+        if (msg.getDeletedAt() != null) {
+            return;
+        }
+
         msg.setDeletedAt(Instant.now());
         msg.setContent("");
+        msg.setPinnedAt(null);
+        msg.setPinnedBy(null);
         ChatMessageDTO dto = toDtoList(List.of(messageRepository.save(msg))).getFirst();
         broadcastEvent(roomId, "DELETED", dto);
     }
@@ -274,7 +280,8 @@ public class RoomChatService {
                         .build();
             }
 
-            String displayBody = m.getDeletedAt() != null ? "[Tin nhắn đã bị xóa]" : m.getContent();
+            boolean isDeleted = m.getDeletedAt() != null;
+            String displayBody = isDeleted ? "[Tin nhắn đã bị xóa]" : m.getContent();
 
             return ChatMessageDTO.builder()
                     .id(m.getId().toString())
@@ -285,17 +292,17 @@ public class RoomChatService {
                     .senderUsername(m.getSenderName())
                     .content(displayBody)
                     .message(displayBody)
-                    .attachmentUrl(m.getAttachmentUrl())
+                    .attachmentUrl(isDeleted ? null : m.getAttachmentUrl())
                     .timestamp(m.getCreatedAt().toString())
-                    .replyToId(m.getReplyToId())
-                    .replyTo(replyPreview)
-                    .pinned(m.getPinnedAt() != null)
-                    .edited(m.getEditedAt() != null)
-                    .deleted(m.getDeletedAt() != null)
+                    .replyToId(isDeleted ? null : m.getReplyToId())
+                    .replyTo(isDeleted ? null : replyPreview)
+                    .pinned(!isDeleted && m.getPinnedAt() != null)
+                    .edited(!isDeleted && m.getEditedAt() != null)
+                    .deleted(isDeleted)
                     .encryptionMode(m.getEncryptionMode())
                     .keyVersion(m.getKeyVersion())
-                    .reactions(reactionGroups)
-                    .attachment(attachmentDto)
+                    .reactions(isDeleted ? List.of() : reactionGroups)
+                    .attachment(isDeleted ? null : attachmentDto)
                     .build();
         }).toList();
     }

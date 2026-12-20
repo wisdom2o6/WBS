@@ -50,12 +50,17 @@ export interface Activity {
 export interface Notification {
   id: string;
   workspaceId?: string;
+  senderId?: string;
+  senderName?: string;
   title: string;
   detail: string;
   path: string;
   read: boolean;
   type: string;
+  priority?: "NORMAL" | "IMPORTANT";
+  relatedTaskId?: string;
   time: string;
+  createdAt?: string;
 }
 export interface Asset {
   id: string;
@@ -104,8 +109,19 @@ export interface Document {
 export interface Task {
   id: string;
   workspaceId?: string;
+  projectId?: string;
   title: string;
+  description?: string;
   done: boolean;
+  status?: string;
   project: string;
   due: string;
+  assigneeId?: string;
+  assigneeName?: string;
+  createdById?: string;
+  createdByName?: string;
+  priority?: "NORMAL" | "IMPORTANT";
+  completionNote?: string;
+  completedAt?: string;
+  createdAt?: string;
 }

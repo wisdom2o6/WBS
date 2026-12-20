@@ -21,6 +21,7 @@ import {
   demoWorkspaces,
 } from "../data/demo";
 import { errorMessage, workspaceService } from "../services/workspace";
+import { notificationService, taskService } from "../services/notificationsAndTasks";
 import { permissionsFor } from "../services/permissions";
 import type { Permissions, Role } from "../services/permissions";
 import type {
@@ -207,6 +208,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             }
           })();
         });
+        client.subscribe("/user/queue/notifications", (frame) => {
+          let incoming: Notification;
+          try {
+            incoming = JSON.parse(frame.body) as Notification;
+          } catch {
+            return;
+          }
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === incoming.id)) return prev;
+            return [incoming, ...prev];
+          });
+          const prefix = incoming.priority === "IMPORTANT" ? "Thông báo quan trọng: " : "";
+          toast(`${prefix}${incoming.title}`);
+          if (
+            (incoming.type === "TASK_ASSIGNED" || incoming.type === "TASK_COMPLETED") &&
+            incoming.workspaceId
+          ) {
+            void taskService
+              .list(incoming.workspaceId)
+              .then((list) => {
+                setTasks((prev) => [
+                  ...prev.filter((t) => t.workspaceId !== incoming.workspaceId),
+                  ...list,
+                ]);
+              })
+              .catch(() => {
+                // ignore background refresh error
+              });
+          }
+        });
       },
     });
     client.activate();
@@ -245,6 +276,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       })
       .catch((err) => {
         if (active) toast(errorMessage(err), true);
+      });
+    notificationService
+      .list(workspaceId)
+      .then((data) => {
+        if (active) {
+          setNotifications((prev) => [
+            ...prev.filter((n) => n.workspaceId !== workspaceId),
+            ...data,
+          ]);
+        }
+      })
+      .catch(() => {
+        // ignore if notifications endpoint is not yet migrated on remote server
+      });
+    taskService
+      .list(workspaceId)
+      .then((data) => {
+        if (active) {
+          setTasks((prev) => [
+            ...prev.filter((t) => t.workspaceId !== workspaceId),
+            ...data,
+          ]);
+        }
+      })
+      .catch(() => {
+        // ignore if tasks endpoint is not yet migrated on remote server
       });
     return () => {
       active = false;

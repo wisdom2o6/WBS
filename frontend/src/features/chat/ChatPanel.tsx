@@ -17,15 +17,14 @@ import {
 } from "../../components/ui";
 import { Icon } from "../../components/Icon";
 import { ProtectedImage } from "../../components/ProtectedImage";
-import {
-  StatusIndicator,
-} from "../../components/patterns";
+import { StatusIndicator } from "../../components/patterns";
 import { errorMessage } from "../../services/workspace";
 import { isProtectedUpload, openProtectedFile } from "../../utils/protectedFiles";
 
 export interface ChatMessage {
   id?: string;
   clientMessageId?: string;
+  senderId?: string;
   senderUsername: string;
   message: string;
   timestamp: string;
@@ -59,6 +58,10 @@ export const API_ENDPOINT =
 const now = () =>
   new Date().toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" });
 
+function msgKey(m: ChatMessage, fallbackIndex?: number): string {
+  return m.id || m.clientMessageId || (fallbackIndex !== undefined ? `idx-${fallbackIndex}` : "");
+}
+
 function parseReply(m: ChatMessage) {
   if (m.replyTo || !m.message.startsWith("↳ ") || !m.message.includes("\n"))
     return { reply: m.replyTo, body: m.message };
@@ -79,8 +82,8 @@ export interface ChatPanelProps {
       attachmentFileId?: string;
     },
   ) => boolean | Promise<boolean>;
-  onEdit?: (messageId: string, newPlainText: string) => void | Promise<void>;
-  onDelete?: (messageId: string) => void | Promise<void>;
+  onEdit?: (messageId: string, newPlainText: string) => boolean | void | Promise<boolean | void>;
+  onDelete?: (messageId: string) => boolean | void | Promise<boolean | void>;
   onPin?: (messageId: string, pinned: boolean) => void | Promise<void>;
   onReact?: (messageId: string, icon: string) => void | Promise<void>;
   onLoadMore?: () => void | Promise<void>;
@@ -108,21 +111,24 @@ export function ChatPanel({
   typingUsers = [],
   onTyping,
   readOnly,
+  role,
 }: ChatPanelProps) {
   const { roomId } = useParams<{ roomId: string }>();
   const { demo, members, can } = useWorkspace();
   const { user, token } = useAuth();
   const username = demo ? "alex" : user?.username;
   const displayName = demo ? "Alex" : user?.fullName || user?.username;
+  const myUserId = demo ? undefined : user?.id || user?.userId;
   const canPost = readOnly !== undefined ? !readOnly : can.edit;
+  const isOwner = role?.toUpperCase() === "OWNER";
 
   const [query, setQuery] = useState("");
   const [text, setText] = useState("");
   const [reply, setReply] = useState<ChatMessage | null>(null);
-  const [editing, setEditing] = useState<number | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [reacting, setReacting] = useState<number | null>(null);
-  const [deleting, setDeleting] = useState<number | null>(null);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [reactingKey, setReactingKey] = useState<string | null>(null);
+  const [deletingTarget, setDeletingTarget] = useState<ChatMessage | null>(null);
   const [showPins, setShowPins] = useState(false);
   const [mention, setMention] = useState(false);
   const [attachment, setAttachment] = useState<ChatMessage["attachment"]>();
@@ -132,6 +138,7 @@ export function ChatPanel({
   const bottom = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingRef = useRef(false);
+  const sendingRef = useRef(false);
   const toast = useToast();
 
   const live = demo || connected;
@@ -172,9 +179,9 @@ export function ChatPanel({
     u ||
     "Member";
 
-  const update = (index: number, patch: Partial<ChatMessage>) =>
+  const patchByKey = (targetKey: string, patch: Partial<ChatMessage>) =>
     setMessages((prev) =>
-      prev.map((m, i) => (i === index ? { ...m, ...patch } : m)),
+      prev.map((m, i) => (msgKey(m, i) === targetKey ? { ...m, ...patch } : m)),
     );
 
   const deliver = async (
@@ -187,19 +194,29 @@ export function ChatPanel({
         setMessages((prev) =>
           prev.map((m) =>
             m.clientMessageId === clientMessageId
-              ? { ...m, status: undefined }
+              ? { ...m, id: m.id || clientMessageId, status: undefined }
               : m,
           ),
         );
       }, 450);
       return;
     }
-    const ok = await onSend(body, {
-      clientMessageId,
-      replyToId: options?.replyToId,
-      attachmentFileId: options?.attachmentFileId,
-    });
-    if (!ok) {
+    try {
+      const ok = await onSend(body, {
+        clientMessageId,
+        replyToId: options?.replyToId,
+        attachmentFileId: options?.attachmentFileId,
+      });
+      if (!ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.clientMessageId === clientMessageId
+              ? { ...m, status: "failed" }
+              : m,
+          ),
+        );
+      }
+    } catch {
       setMessages((prev) =>
         prev.map((m) =>
           m.clientMessageId === clientMessageId
@@ -214,25 +231,39 @@ export function ChatPanel({
     if ((!text.trim() && !attachment) || !canPost || uploadingFile) return;
 
     // 1. Chế độ chỉnh sửa tin nhắn
-    if (editing !== null) {
-      const target = messages[editing];
+    if (editingKey !== null) {
+      const target = messages.find((m, i) => msgKey(m, i) === editingKey);
       const trimmed = text.trim();
-      if (!trimmed) return;
-      update(editing, { message: trimmed, edited: true });
-      if (!demo && target?.id && onEdit) {
-        void onEdit(target.id, trimmed);
+      if (!trimmed || !target) return;
+
+      const previousMessage = target.message;
+      const previousEdited = target.edited;
+      patchByKey(editingKey, { message: trimmed, edited: true });
+
+      if (!demo && target.id && onEdit) {
+        void Promise.resolve(onEdit(target.id, trimmed)).then((ok) => {
+          if (ok === false) {
+            patchByKey(editingKey, {
+              message: previousMessage,
+              edited: previousEdited,
+            });
+          }
+        });
       }
-      setEditing(null);
+      setEditingKey(null);
       setText("");
       notifyTyping(false);
       return;
     }
+
+    if (sendingRef.current) return;
 
     if (!demo && !connected) {
       toast("Chat is disconnected. Your draft has not been sent.", true);
       return;
     }
 
+    sendingRef.current = true;
     const body = text.trim() || (attachment ? `Shared ${attachment.name}` : "");
     const clientMessageId = crypto.randomUUID();
     const replyPreview = reply
@@ -241,11 +272,13 @@ export function ChatPanel({
     const replyToId = reply?.id;
     const attachmentFileId = attachment?.id;
 
+    // Không gán id giả = clientMessageId để tránh gọi API sửa/xóa với UUID chưa tồn tại trong DB
     setMessages((prev) => [
       ...prev,
       {
-        id: clientMessageId,
+        id: demo ? clientMessageId : undefined,
         clientMessageId,
+        senderId: myUserId,
         senderUsername: displayName || username || "you",
         message: body,
         timestamp: now(),
@@ -256,32 +289,31 @@ export function ChatPanel({
       },
     ]);
 
-    void deliver(clientMessageId, body, { replyToId, attachmentFileId });
+    void deliver(clientMessageId, body, { replyToId, attachmentFileId }).finally(() => {
+      sendingRef.current = false;
+    });
     setText("");
     setReply(null);
     setAttachment(undefined);
     notifyTyping(false);
   };
 
-  const toggleReaction = (index: number, icon: string) => {
-    const target = messages[index];
-    if (!target || target.deleted) return;
+  const toggleReaction = (target: ChatMessage, key: string, icon: string) => {
+    if (!target || target.deleted || target.status) return;
 
     const me = displayName || username || "alex";
     setMessages((prev) =>
       prev.map((msg, i) => {
-        if (i !== index) return msg;
-        const list = msg.reactions ? [...msg.reactions] : [];
+        if (msgKey(msg, i) !== key) return msg;
+        const list = msg.reactions ? msg.reactions.map((x) => ({ ...x, users: [...x.users] })) : [];
         const r = list.find((x) => x.icon === icon);
         if (!r) list.push({ icon, users: [me] });
-        else if (r.users.includes(me))
-          r.users = r.users.filter((u) => u !== me);
+        else if (r.users.includes(me) || (username && r.users.includes(username)))
+          r.users = r.users.filter((u) => u !== me && u !== username);
         else r.users = [...r.users, me];
         return {
           ...msg,
-          reactions: list
-            .map((x) => ({ ...x }))
-            .filter((x) => x.users.length),
+          reactions: list.filter((x) => x.users.length > 0),
         };
       }),
     );
@@ -291,11 +323,10 @@ export function ChatPanel({
     }
   };
 
-  const handlePinToggle = (index: number) => {
-    const target = messages[index];
-    if (!target || target.deleted) return;
+  const handlePinToggle = (target: ChatMessage, key: string) => {
+    if (!target || target.deleted || target.status) return;
     const nextPinned = !target.pinned;
-    update(index, { pinned: nextPinned });
+    patchByKey(key, { pinned: nextPinned });
     if (!demo && target.id && onPin) {
       void onPin(target.id, nextPinned);
     }
@@ -351,13 +382,13 @@ export function ChatPanel({
   };
 
   const filtered = messages
-    .map((m, index) => ({ ...m, index }))
+    .map((m, index) => ({ ...m, _key: msgKey(m, index) }))
     .filter(
       (m) =>
         (!query ||
           (!m.system &&
             m.message.toLowerCase().includes(query.toLowerCase()))) &&
-        (!showPins || m.pinned),
+        (!showPins || (m.pinned && !m.deleted)),
     );
 
   const onlineSample = demo ? ["sarah", "mia"] : [];
@@ -497,7 +528,7 @@ export function ChatPanel({
           {filtered.map((m, i) => {
             if (m.system)
               return (
-                <div className="chat-system" key={m.id || m.index}>
+                <div className="chat-system" key={m._key}>
                   <Icon name="info" size={12} />
                   <span>{m.message}</span>
                   <time>{m.timestamp}</time>
@@ -512,23 +543,25 @@ export function ChatPanel({
               !query &&
               !showPins;
             const own =
+              (!!myUserId && m.senderId === myUserId) ||
               m.senderUsername === username ||
               m.senderUsername === displayName;
+            const canDelete = (own || isOwner) && canPost && !!m.id;
             const { reply: replyText, body } = parseReply(m);
             const isImage = m.attachment?.type?.startsWith("image/");
             return (
-              <div key={m.id || m.index}>
+              <div key={m._key}>
                 {m.unreadBoundary && !query && !showPins && (
                   <div className="chat-unread-divider">
                     <span>NEW MESSAGES</span>
                   </div>
                 )}
                 <div
-                  className={`chat-message ${grouped ? "grouped" : ""} ${selected === m.index ? "selected" : ""} ${m.status ? `status-${m.status}` : ""} ${own ? "own" : ""}`}
+                  className={`chat-message ${grouped ? "grouped" : ""} ${selectedKey === m._key ? "selected" : ""} ${m.status ? `status-${m.status}` : ""} ${own ? "own" : ""}`}
                   tabIndex={0}
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest("button,a")) return;
-                    setSelected(selected === m.index ? null : m.index);
+                    setSelectedKey(selectedKey === m._key ? null : m._key);
                   }}
                 >
                   {grouped ? (
@@ -559,7 +592,7 @@ export function ChatPanel({
                         <em className="message-edited">(edited)</em>
                       )}
                     </p>
-{!m.deleted &&
+                    {!m.deleted &&
                       m.attachment &&
                       (isImage ? (
                         <a
@@ -618,7 +651,7 @@ export function ChatPanel({
                               className={`reaction ${r.users.includes(me) || (username && r.users.includes(username)) ? "mine" : ""}`}
                               aria-label={`${REACTIONS.find((x) => x.icon === r.icon)?.label || "Reaction"}, ${r.users.length}`}
                               disabled={!canPost}
-                              onClick={() => toggleReaction(m.index, r.icon)}
+                              onClick={() => toggleReaction(m, m._key, r.icon)}
                             >
                               <Icon name={r.icon} size={12} />
                               {r.users.length}
@@ -627,14 +660,6 @@ export function ChatPanel({
                         })}
                       </div>
                     ) : null}
-                    {!m.deleted && !m.attachment && m.attachmentUrl && (
-                      <span
-                        className="message-edited"
-                        style={{ display: "block", marginTop: 4 }}
-                      >
-                        [Tệp đính kèm đã bị xóa khỏi phòng]
-                      </span>
-                    )}
                     {m.status === "sending" && (
                       <span className="message-status">
                         <Spinner size={9} />
@@ -650,7 +675,7 @@ export function ChatPanel({
                           onClick={() => {
                             const cid =
                               m.clientMessageId || crypto.randomUUID();
-                            update(m.index, {
+                            patchByKey(m._key, {
                               status: "sending",
                               clientMessageId: cid,
                             });
@@ -666,7 +691,7 @@ export function ChatPanel({
                           type="button"
                           onClick={() =>
                             setMessages((list) =>
-                              list.filter((_, idx) => idx !== m.index),
+                              list.filter((item, idx) => msgKey(item, idx) !== m._key),
                             )
                           }
                         >
@@ -690,10 +715,10 @@ export function ChatPanel({
                           label="React to message"
                           disabled={!canPost}
                           onClick={() =>
-                            setReacting(reacting === m.index ? null : m.index)
+                            setReactingKey(reactingKey === m._key ? null : m._key)
                           }
                         />
-                        {reacting === m.index && (
+                        {reactingKey === m._key && (
                           <div className="reaction-picker" role="menu">
                             {REACTIONS.map((r) => (
                               <IconButton
@@ -701,8 +726,8 @@ export function ChatPanel({
                                 icon={r.icon}
                                 label={r.label}
                                 onClick={() => {
-                                  toggleReaction(m.index, r.icon);
-                                  setReacting(null);
+                                  toggleReaction(m, m._key, r.icon);
+                                  setReactingKey(null);
                                 }}
                               />
                             ))}
@@ -713,24 +738,24 @@ export function ChatPanel({
                         icon="pin"
                         label={m.pinned ? "Unpin message" : "Pin message"}
                         disabled={!canPost}
-                        onClick={() => handlePinToggle(m.index)}
+                        onClick={() => handlePinToggle(m, m._key)}
                       />
-                      {own && canPost && (
-                        <>
-                          <IconButton
-                            icon="edit"
-                            label="Edit message"
-                            onClick={() => {
-                              setEditing(m.index);
-                              setText(m.message);
-                            }}
-                          />
-                          <IconButton
-                            icon="trash"
-                            label="Delete message"
-                            onClick={() => setDeleting(m.index)}
-                          />
-                        </>
+                      {own && canPost && !!m.id && (
+                        <IconButton
+                          icon="edit"
+                          label="Edit message"
+                          onClick={() => {
+                            setEditingKey(m._key);
+                            setText(m.message);
+                          }}
+                        />
+                      )}
+                      {canDelete && (
+                        <IconButton
+                          icon="trash"
+                          label="Delete message"
+                          onClick={() => setDeletingTarget(m)}
+                        />
                       )}
                     </div>
                   )}
@@ -781,14 +806,14 @@ export function ChatPanel({
                   />
                 </div>
               )}
-              {editing !== null && (
+              {editingKey !== null && (
                 <div className="composer-context">
                   <Icon name="edit" size={14} />
                   <span>Editing message</span>
                   <Button
                     variant="ghost"
                     onClick={() => {
-                      setEditing(null);
+                      setEditingKey(null);
                       setText("");
                     }}
                   >
@@ -871,7 +896,7 @@ export function ChatPanel({
                     }
                     onClick={send}
                   >
-                    {editing !== null ? "Save edit" : "Send"}
+                    {editingKey !== null ? "Save edit" : "Send"}
                   </Button>
                 </div>
               </div>
@@ -912,28 +937,39 @@ export function ChatPanel({
           )}
         </div>
       </section>
-      {deleting !== null && (
+      {deletingTarget && (
         <Confirm
           title="Delete this message?"
           description="This message will be marked as deleted for everyone in the room."
           confirmLabel="Delete message"
-          onClose={() => setDeleting(null)}
+          onClose={() => setDeletingTarget(null)}
           onConfirm={() => {
-            const target = messages[deleting];
+            const target = deletingTarget;
+            const targetKey = msgKey(target);
             if (demo) {
-              setMessages((prev) => prev.filter((_, i) => i !== deleting));
+              setMessages((prev) =>
+                prev.filter((m, i) => msgKey(m, i) !== targetKey),
+              );
             } else {
-              update(deleting, {
+              const snapshot = { ...target };
+              patchByKey(targetKey, {
                 deleted: true,
+                pinned: false,
                 message: "[Tin nhắn đã bị xóa]",
                 reactions: [],
+                attachment: undefined,
+                attachmentUrl: undefined,
               });
-              if (target?.id && onDelete) {
-                void onDelete(target.id);
+              if (target.id && onDelete) {
+                void Promise.resolve(onDelete(target.id)).then((ok) => {
+                  if (ok === false) {
+                    patchByKey(targetKey, snapshot);
+                  }
+                });
               }
             }
-            setDeleting(null);
-            setSelected(null);
+            setDeletingTarget(null);
+            setSelectedKey(null);
           }}
         />
       )}

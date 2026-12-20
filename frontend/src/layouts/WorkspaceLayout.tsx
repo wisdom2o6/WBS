@@ -29,6 +29,7 @@ import {
   roleLabel,
 } from "../components/patterns";
 import { roleDescriptions } from "../services/permissions";
+import { notificationService } from "../services/notificationsAndTasks";
 import type { Role } from "../services/permissions";
 
 const navItems = [
@@ -395,11 +396,14 @@ export function WorkspaceLayout() {
                 <Button
                   variant="ghost"
                   disabled={!unread}
-                  onClick={() =>
+                  onClick={() => {
                     setNotifications((prev) =>
                       prev.map((n) => ({ ...n, read: true })),
-                    )
-                  }
+                    );
+                    if (!demo && workspace?.id) {
+                      void notificationService.markAllRead(workspace.id).catch(() => {});
+                    }
+                  }}
                 >
                   Mark all read
                 </Button>

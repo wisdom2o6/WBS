@@ -3707,7 +3707,7 @@ a.summary-stat:hover:after {
    ===================================================================== */
 .members-page .members-table-head,
 .members-page .members-table-row {
-  grid-template-columns: minmax(190px, 1.5fr) 125px 115px minmax(115px, auto) !important;
+  grid-template-columns: minmax(190px, 1.5fr) 125px 115px minmax(145px, auto) !important;
   column-gap: 12px;
 }
 

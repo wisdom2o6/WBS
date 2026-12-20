@@ -98,6 +98,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private boolean isAllowedDestination(String destination, String username, boolean write) {
         if (destination == null) return false;
         if ("/user/queue/access-revoked".equals(destination)
+                || "/user/queue/notifications".equals(destination)
                 || "/topic/presence".equals(destination)) return true;
 
         Matcher room = ROOM_DESTINATION.matcher(destination);
