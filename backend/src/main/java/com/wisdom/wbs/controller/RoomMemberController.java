@@ -122,7 +122,10 @@ public class RoomMemberController {
         if (nextRole == UserRole.OWNER && !canGrantOwner(roomId, authentication.getName())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only a workspace or project owner can grant room ownership.");
         }
-        protectLastOwner(roomId, member, nextRole);
+        boolean isHigherOwner = canGrantOwner(roomId, authentication.getName());
+        if (!isHigherOwner) {
+            protectLastOwner(roomId, member, nextRole);
+        }
         member.setRole(nextRole);
         member.setSource("ROOM");
         return memberResponse(member.getUser(), nextRole, "ROOM", member.getJoinedAt());
@@ -137,7 +140,8 @@ public class RoomMemberController {
         Room room = permissionService.getRoomOrThrow(roomId);
         requireWorkspaceMember(room, userId);
         RoomMember member = getOrCreate(room, userId);
-        if (member.getRole() == UserRole.OWNER && !member.isBlocked()
+        boolean isHigherOwner = canGrantOwner(roomId, authentication.getName());
+        if (!isHigherOwner && member.getRole() == UserRole.OWNER && !member.isBlocked()
                 && roomMemberRepository.countByIdRoomIdAndRoleAndBlockedFalse(roomId, UserRole.OWNER) <= 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Transfer room ownership before removing the last room owner.");
         }

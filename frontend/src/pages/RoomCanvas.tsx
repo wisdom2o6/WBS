@@ -462,6 +462,19 @@ export const RoomCanvas: React.FC<{
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [selectionBox, setSelectionBox] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    additive: boolean;
+  } | null>(null);
+  const dragGroupRef = useRef<{
+    primaryId: string;
+    startX: number;
+    startY: number;
+    peers: { id: string; x: number; y: number }[];
+  } | null>(null);
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(
     null,
   );
@@ -1414,9 +1427,22 @@ export const RoomCanvas: React.FC<{
 
     setIsMouseDown(true);
     const clickedOnEmpty = e.target === e.target.getStage();
-    if (clickedOnEmpty) {
+    if (clickedOnEmpty && !(tool === "SELECT" && e.evt?.shiftKey)) {
       setSelectedId(null);
       setMultiIds([]);
+    }
+    if (tool === "SELECT") {
+      if (clickedOnEmpty) {
+        const pos = getRelativePointerPosition(stageRef.current);
+        setSelectionBox({
+          x1: pos.x,
+          y1: pos.y,
+          x2: pos.x,
+          y2: pos.y,
+          additive: Boolean(e.evt?.shiftKey),
+        });
+      }
+      return;
     }
     if (readOnly) return;
 
@@ -1426,7 +1452,6 @@ export const RoomCanvas: React.FC<{
       return;
     }
 
-    if (tool === "SELECT") return;
     recordHistory();
 
     const pos = getRelativePointerPosition(stageRef.current);
@@ -1573,7 +1598,20 @@ export const RoomCanvas: React.FC<{
       }
     }
 
-    if (!isMouseDown || isSpacePressed || readOnly) return;
+    if (!isMouseDown || isSpacePressed) return;
+
+    if (tool === "SELECT" && selectionBox) {
+      const pos = getRelativePointerPosition(stage);
+      setSelectionBox((prev) =>
+        prev ? { ...prev, x2: pos.x, y2: pos.y } : null,
+      );
+      setReadout(
+        `Selecting · ${Math.round(Math.abs(pos.x - selectionBox.x1))} × ${Math.round(Math.abs(pos.y - selectionBox.y1))}`,
+      );
+      return;
+    }
+
+    if (readOnly) return;
 
     if (tool === "ERASER") {
       executeErase(e.target);
@@ -1640,6 +1678,40 @@ export const RoomCanvas: React.FC<{
     if (!isMouseDown) return;
     setIsMouseDown(false);
     setReadout("");
+    if (tool === "SELECT" && selectionBox) {
+      const x = Math.min(selectionBox.x1, selectionBox.x2);
+      const y = Math.min(selectionBox.y1, selectionBox.y2);
+      const w = Math.abs(selectionBox.x2 - selectionBox.x1);
+      const h = Math.abs(selectionBox.y2 - selectionBox.y1);
+      const additive = selectionBox.additive;
+      setSelectionBox(null);
+      if (w > 3 || h > 3) {
+        const stage = stageRef.current;
+        if (stage) {
+          const hitIds = orderedShapes
+            .filter((s) => !s.hidden && !s.locked)
+            .filter((s) => {
+              const node = stage.findOne("#" + s.id);
+              if (!node) return false;
+              const r = node.getClientRect({ relativeTo: stage });
+              return !(
+                r.x > x + w ||
+                r.x + r.width < x ||
+                r.y > y + h ||
+                r.y + r.height < y
+              );
+            })
+            .map((s) => s.id);
+          const merged = additive
+            ? Array.from(new Set([...selectionIds, ...hitIds]))
+            : hitIds;
+          setSelectedId(merged[0] || null);
+          setMultiIds(merged.length > 1 ? merged : []);
+        }
+      }
+      drawingId.current = null;
+      return;
+    }
     if (
       tool !== "ERASER" &&
       tool !== "HAND" &&
@@ -1676,6 +1748,63 @@ export const RoomCanvas: React.FC<{
     drawingId.current = null;
   };
 
+  const getDragTargets = (primary: Shape): Shape[] => {
+    const stage = stageRef.current;
+    const included = new Set<string>();
+    const seedIds = selectionIds.includes(primary.id)
+      ? selectionIds
+      : primary.groupId
+        ? (() => {
+            const members = shapes.filter((s) => s.groupId === primary.groupId);
+            const isFreehandSketch =
+              members.length > 0 && members.every((s) => s.type === "FREEHAND");
+            return isFreehandSketch ? [primary.id] : members.map((s) => s.id);
+          })()
+        : [primary.id];
+
+    seedIds.forEach((id) => {
+      const item = shapes.find((s) => s.id === id);
+      if (item && !item.hidden && (!item.locked || item.id === primary.id)) {
+        included.add(id);
+      }
+    });
+
+    // Figma-like stacking: dragging a Frame or Section moves all unlocked objects stacked inside it.
+    if (stage) {
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        const frames = orderedShapes
+          .map((s, idx) => ({ s, idx }))
+          .filter(
+            ({ s }) =>
+              included.has(s.id) &&
+              (s.kind === "frame" || s.kind === "section"),
+          );
+        for (const { s: frame, idx: frameIdx } of frames) {
+          const frameNode = stage.findOne("#" + frame.id);
+          if (!frameNode) continue;
+          const fr = frameNode.getClientRect({ relativeTo: stage });
+          for (let i = frameIdx + 1; i < orderedShapes.length; i++) {
+            const child = orderedShapes[i];
+            if (included.has(child.id) || child.hidden || child.locked) continue;
+            const childNode = stage.findOne("#" + child.id);
+            if (!childNode) continue;
+            const cr = childNode.getClientRect({ relativeTo: stage });
+            const cx = cr.x + cr.width / 2;
+            const cy = cr.y + cr.height / 2;
+            if (cx >= fr.x && cx <= fr.x + fr.width && cy >= fr.y && cy <= fr.y + fr.height) {
+              included.add(child.id);
+              expanded = true;
+            }
+          }
+        }
+      }
+    }
+
+    return orderedShapes.filter((s) => included.has(s.id));
+  };
+
   const handleDragMove = (e: any) => {
     const node = e.target;
     if (node === stageRef.current) return;
@@ -1684,25 +1813,50 @@ export const RoomCanvas: React.FC<{
         x: Math.round(node.x() / GRID) * GRID,
         y: Math.round(node.y() / GRID) * GRID,
       });
+    const dragInfo = dragGroupRef.current;
+    const stage = stageRef.current;
+    if (dragInfo && stage && dragInfo.primaryId === node.id()) {
+      const dx = node.x() - dragInfo.startX;
+      const dy = node.y() - dragInfo.startY;
+      for (const peer of dragInfo.peers) {
+        const peerNode = stage.findOne("#" + peer.id);
+        if (peerNode) {
+          peerNode.position({ x: peer.x + dx, y: peer.y + dy });
+        }
+      }
+    }
     setReadout(`Moving · X ${Math.round(node.x())}  Y ${Math.round(node.y())}`);
   };
   const handleDragEnd = (e: any, shape: Shape) => {
     setReadout("");
     setDraggingId(null);
+    const dragInfo = dragGroupRef.current;
+    dragGroupRef.current = null;
     recordHistory();
-    const updatedShape = { ...shape, x: e.target.x(), y: e.target.y() };
-    const dx = updatedShape.x - (shape.x || 0),
-      dy = updatedShape.y - (shape.y || 0);
-    const activeIds = selectionIds.includes(shape.id)
-      ? selectionIds
-      : [shape.id];
+    const startX =
+      dragInfo && dragInfo.primaryId === shape.id
+        ? dragInfo.startX
+        : shape.x || 0;
+    const startY =
+      dragInfo && dragInfo.primaryId === shape.id
+        ? dragInfo.startY
+        : shape.y || 0;
+    const dx = e.target.x() - startX;
+    const dy = e.target.y() - startY;
+    const peerIds = new Set(dragInfo ? dragInfo.peers.map((p) => p.id) : []);
+    const activeIds =
+      peerIds.size > 0
+        ? [shape.id, ...Array.from(peerIds)]
+        : selectionIds.includes(shape.id)
+          ? selectionIds
+          : [shape.id];
     const moved = shapes
       .filter(
         (s) => s.id === shape.id || (activeIds.includes(s.id) && !s.locked),
       )
       .map((s) =>
         s.id === shape.id
-          ? updatedShape
+          ? { ...s, x: e.target.x(), y: e.target.y() }
           : { ...s, x: (s.x || 0) + dx, y: (s.y || 0) + dy },
       );
     setShapes((prev) => prev.map((s) => moved.find((m) => m.id === s.id) || s));
@@ -2288,9 +2442,26 @@ export const RoomCanvas: React.FC<{
   const common = (s: Shape) => ({
     id: s.id,
     draggable: tool === "SELECT" && !isSpacePressed && !s.locked && !readOnly,
-    onDragStart: () => {
+    onDragStart: (e: any) => {
       setHoverId(null);
       setDraggingId(s.id);
+      const stage = stageRef.current;
+      const targets = getDragTargets(s);
+      dragGroupRef.current = {
+        primaryId: s.id,
+        startX: e.target.x(),
+        startY: e.target.y(),
+        peers: targets
+          .filter((t) => t.id !== s.id)
+          .map((t) => {
+            const peerNode = stage?.findOne("#" + t.id);
+            return {
+              id: t.id,
+              x: peerNode ? peerNode.x() : t.x || 0,
+              y: peerNode ? peerNode.y() : t.y || 0,
+            };
+          }),
+      };
     },
     onDragMove: handleDragMove,
     onDragEnd: (e: any) => handleDragEnd(e, s),
@@ -2932,6 +3103,17 @@ export const RoomCanvas: React.FC<{
                     )}
                 </Layer>
                 <Layer ref={overlayRef} listening={false}>
+                  {selectionBox && (
+                    <Rect
+                      x={Math.min(selectionBox.x1, selectionBox.x2)}
+                      y={Math.min(selectionBox.y1, selectionBox.y2)}
+                      width={Math.abs(selectionBox.x2 - selectionBox.x1)}
+                      height={Math.abs(selectionBox.y2 - selectionBox.y1)}
+                      fill="rgba(36, 85, 214, 0.08)"
+                      stroke="#2455d6"
+                      strokeWidth={1 / stageScale}
+                    />
+                  )}
                   {hoverRect && (
                     <Rect
                       x={hoverRect.x}

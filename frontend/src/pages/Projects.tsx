@@ -193,7 +193,7 @@ function WorkspaceHeader() {
           <strong>{rooms}</strong> rooms
         </span>
         <Link to={`${base}/members`} className="workspace-header-members">
-          <Avatars names={members.map((m) => m.fullName)} limit={4} />
+          <Avatars items={members} limit={4} />
           <span>
             <strong>{members.length}</strong> members
           </span>
@@ -264,7 +264,7 @@ function ProjectCard({ project, index }: { project: Project; index: number }) {
             </span>
           </div>
           <div className="project-card-bottom">
-            <Avatars names={projectMembers.map((m) => m.fullName)} />
+            <Avatars items={projectMembers} />
             <Link to={`${base}/projects/${project.id}`} className="text-link">
               Open project
               <Icon name="arrow" size={15} />
@@ -637,7 +637,7 @@ export function ProjectDetail() {
         </div>
       </div>
       <div className="project-detail-meta">
-        <Avatars names={projectMembers.map((m) => m.fullName)} />
+        <Avatars items={projectMembers} />
         <span>
           {projectMembers.length}{" "}
           {projectMembers.length === 1 ? "project member" : "project members"}
@@ -777,7 +777,7 @@ export function ProjectDetail() {
             <div className="resource-list">
               {projectMembers.map((m, i) => (
                 <div key={m.userId}>
-                  <Avatar name={m.fullName} tone={i} />
+                  <Avatar name={m.fullName} src={m.avatarUrl || undefined} tone={i} />
                   <span>
                     <strong>{m.fullName}</strong>
                     <small>{m.email}</small>
@@ -822,7 +822,7 @@ export function ProjectDetail() {
               <div className="resource-list">
                 {unassignedMembers.map((m, i) => (
                   <div key={m.userId}>
-                    <Avatar name={m.fullName} tone={i + 2} />
+                    <Avatar name={m.fullName} src={m.avatarUrl || undefined} tone={i + 2} />
                     <span>
                       <strong>{m.fullName}</strong>
                       <small>{m.email}</small>

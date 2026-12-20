@@ -178,18 +178,29 @@ export function Avatar({
 }
 export function Avatars({
   names,
+  items,
   limit = 3,
 }: {
-  names: string[];
+  names?: string[];
+  items?: { fullName: string; avatarUrl?: string | null }[];
   limit?: number;
 }) {
+  const list = items
+    ? items.map((m) => ({ name: m.fullName, src: m.avatarUrl || undefined }))
+    : (names || []).map((name) => ({ name, src: undefined }));
   return (
     <span className="avatar-stack">
-      {names.slice(0, limit).map((name, i) => (
-        <Avatar key={name} name={name} tone={i} size="small" />
+      {list.slice(0, limit).map((item, i) => (
+        <Avatar
+          key={`${item.name}-${i}`}
+          name={item.name}
+          src={item.src}
+          tone={i}
+          size="small"
+        />
       ))}
-      {names.length > limit && (
-        <span className="avatar small">+{names.length - limit}</span>
+      {list.length > limit && (
+        <span className="avatar small">+{list.length - limit}</span>
       )}
     </span>
   );

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import type { ReactNode } from "react";
@@ -176,14 +177,80 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
   }, [demo]);
+  const silentRefresh = useCallback(
+    async (targetWorkspaceId?: string) => {
+      if (demo || !token) return;
+      const wsId = targetWorkspaceId || workspaceId;
+      try {
+        const nextWorkspaces = await workspaceService.list();
+        setWorkspaces(nextWorkspaces);
+        const activeId =
+          wsId && nextWorkspaces.some((w) => w.id === wsId)
+            ? wsId
+            : nextWorkspaces[0]?.id;
+        if (activeId) {
+          const [nextMembers, nextNotifs, nextTasks] = await Promise.allSettled([
+            workspaceService.members(activeId),
+            notificationService.list(activeId),
+            taskService.list(activeId),
+          ]);
+          if (nextMembers.status === "fulfilled") {
+            setLiveMembers({ workspaceId: activeId, items: nextMembers.value });
+          }
+          if (nextNotifs.status === "fulfilled") {
+            setNotifications((prev) => [
+              ...prev.filter((n) => n.workspaceId !== activeId),
+              ...nextNotifs.value,
+            ]);
+          }
+          if (nextTasks.status === "fulfilled") {
+            setTasks((prev) => [
+              ...prev.filter((t) => t.workspaceId !== activeId),
+              ...nextTasks.value,
+            ]);
+          }
+        }
+      } catch {
+        // Ignore transient background refresh failures so UI stays responsive.
+      }
+    },
+    [demo, token, workspaceId],
+  );
+  useEffect(() => {
+    if (demo || !token) return;
+    let lastSync = 0;
+    const triggerSync = () => {
+      if (document.visibilityState === "hidden" || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastSync < 2000) return;
+      lastSync = now;
+      void silentRefresh();
+    };
+    const interval = window.setInterval(triggerSync, 15000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") triggerSync();
+    };
+    window.addEventListener("focus", triggerSync);
+    window.addEventListener("online", triggerSync);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", triggerSync);
+      window.removeEventListener("online", triggerSync);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [demo, token, silentRefresh]);
+  const silentRefreshRef = useRef(silentRefresh);
+  silentRefreshRef.current = silentRefresh;
   useEffect(() => {
     if (demo || !token) return;
     const apiOrigin = (import.meta.env.VITE_API_URL || "http://localhost:8080").replace(/\/$/, "");
     const client = new Client({
       webSocketFactory: () => new SockJS(`${apiOrigin}/ws-visual-workspace`),
       connectHeaders: { Authorization: `Bearer ${token}` },
-      reconnectDelay: 5000,
+      reconnectDelay: 3000,
       onConnect: () => {
+        void silentRefreshRef.current();
         client.subscribe("/user/queue/access-revoked", (frame) => {
           let event: { event?: string; scope?: string; resourceId?: string };
           try {
@@ -193,7 +260,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             return;
           }
           void (async () => {
-            await refresh();
+            await silentRefreshRef.current();
             if (event.event === "access-revoked") {
               toast(`Your ${event.scope || "resource"} access was removed.`);
               navigate("/workspace");
@@ -244,7 +311,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       void client.deactivate();
     };
-  }, [demo, token, refresh, toast, navigate]);
+  }, [demo, token, toast, navigate]);
   useEffect(() => {
     if (demo || !token) return;
     let active = true;
