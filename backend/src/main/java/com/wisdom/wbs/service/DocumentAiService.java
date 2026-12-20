@@ -63,6 +63,7 @@ public class DocumentAiService {
                     .header("x-goog-api-key", apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(payload)).build();
             HttpResponse<String> response = client.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            System.err.println("Gemini HTTP status: " + response.statusCode());
             if (response.statusCode() == 429) {
                 throw new Failure(HttpStatus.TOO_MANY_REQUESTS, "AI provider quota reached. Try again later.");
             }
