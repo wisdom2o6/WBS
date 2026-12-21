@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import axios from "axios";
 import { GoogleLogin } from "@react-oauth/google";
-import { GOOGLE_CLIENT_ID } from "../../config/env";
+import { API_BASE_URL, GOOGLE_CLIENT_ID } from "../../config/env";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import api from "../../utils/api";
@@ -42,6 +43,18 @@ export function AuthScreen({
   const { login } = useAuth();
   const navigate = useNavigate();
   const registering = mode === "register";
+  useEffect(() => {
+    if (mode !== "login" && mode !== "register") return;
+    fetch(`${API_BASE_URL}/api/v1/health`, { method: "GET" }).catch(() => {
+      // Bỏ qua lỗi mạng trong giai đoạn server đang khởi động
+    });
+  }, [mode]);
+  const isServerWakingError = (err: unknown) =>
+    axios.isAxiosError(err) &&
+    (!err.response ||
+      err.response.status === 502 ||
+      err.response.status === 503 ||
+      err.response.status === 504);
   const set = (key: keyof typeof values, value: string) =>
     setValues((v) => ({ ...v, [key]: value }));
   const title = {
@@ -156,7 +169,11 @@ export function AuthScreen({
                 login(response.data.accessToken, response.data, remember);
                 navigate("/workspace");
               } catch (err) {
-                setError(errorMessage(err));
+                setError(
+                  isServerWakingError(err)
+                    ? "Máy chủ đang khởi động lại. Vui lòng đợi vài giây rồi thử lại."
+                    : errorMessage(err),
+                );
               } finally {
                 setBusy(false);
               }
@@ -351,7 +368,11 @@ export function AuthScreen({
                   login(response.data.accessToken, response.data, remember);
                   navigate("/workspace");
                 } catch (err) {
-                  setError(errorMessage(err));
+                  setError(
+                    isServerWakingError(err)
+                      ? "Máy chủ đang khởi động lại. Vui lòng đợi vài giây rồi thử lại."
+                      : errorMessage(err),
+                  );
                 } finally {
                   setBusy(false);
                 }

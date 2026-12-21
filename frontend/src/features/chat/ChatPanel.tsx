@@ -139,6 +139,7 @@ export function ChatPanel({
   const [uploadingFile, setUploadingFile] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [firstUnreadKey, setFirstUnreadKey] = useState<string | null>(null);
+  const [unreadDirection, setUnreadDirection] = useState<"up" | "down">("up");
 
   const file = useRef<HTMLInputElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -146,65 +147,142 @@ export function ChatPanel({
   const isAtBottomRef = useRef(true);
   const prevMsgCountRef = useRef(messages.length);
   const hasInitialScrollRef = useRef(false);
+  const savedScrollTopRef = useRef<number | null>(null);
+  const wasAtBottomBeforePinsRef = useRef(true);
+  const suppressAutoClearRef = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingRef = useRef(false);
   const sendingRef = useRef(false);
   const toast = useToast();
 
   const live = demo || connected;
+  const userStorageKey = myUserId || username || displayName || "anon";
+  const lastReadStorageKey = roomId
+    ? `wbs:chat:last-read:${roomId}:${userStorageKey}`
+    : null;
+
+  const readLastReadKey = () => {
+    if (!lastReadStorageKey) return null;
+    try {
+      return window.localStorage.getItem(lastReadStorageKey);
+    } catch {
+      return null;
+    }
+  };
+
+  const persistLastReadKey = (key?: string | null) => {
+    if (!lastReadStorageKey || !key) return;
+    try {
+      window.localStorage.setItem(lastReadStorageKey, key);
+    } catch {
+      // Ignore storage quota/privacy mode errors
+    }
+  };
+
+  const getLatestMessageKey = (list: ChatMessage[]) => {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const k = msgKey(list[i], i);
+      if (k) return k;
+    }
+    return null;
+  };
+
+  const updateUnreadDirection = (targetKey: string | null) => {
+    const container = timelineRef.current;
+    if (!container || !targetKey) return;
+    const target = container.querySelector(
+      `[data-msg-key="${CSS.escape(targetKey)}"]`,
+    );
+    if (!target) return;
+    const cRect = container.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    setUnreadDirection(tRect.top < cRect.top + 40 ? "up" : "down");
+  };
 
   const isOwnMessage = (m: ChatMessage) =>
     (!!myUserId && m.senderId === myUserId) ||
     m.senderUsername === username ||
     m.senderUsername === displayName;
 
-  const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
-    bottom.current?.scrollIntoView({ block: "nearest", behavior });
-    isAtBottomRef.current = true;
+  const markAllRead = () => {
+    const latest = getLatestMessageKey(messages);
+    if (latest) persistLastReadKey(latest);
     setUnreadCount(0);
     setFirstUnreadKey(null);
   };
 
+  const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
+    bottom.current?.scrollIntoView({ block: "nearest", behavior });
+    isAtBottomRef.current = true;
+    markAllRead();
+  };
+
+  const openConversationTab = () => {
+    if (!showPins) return;
+    setShowPins(false);
+    requestAnimationFrame(() => {
+      const el = timelineRef.current;
+      if (!el) return;
+      if (wasAtBottomBeforePinsRef.current || savedScrollTopRef.current === null) {
+        suppressAutoClearRef.current = unreadCount > 0;
+        bottom.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+        isAtBottomRef.current = true;
+        requestAnimationFrame(() => {
+          suppressAutoClearRef.current = false;
+          if (firstUnreadKey) updateUnreadDirection(firstUnreadKey);
+        });
+      } else {
+        el.scrollTop = savedScrollTopRef.current;
+        if (firstUnreadKey) updateUnreadDirection(firstUnreadKey);
+      }
+    });
+  };
+
+  const openPinsTab = () => {
+    if (showPins) return;
+    const el = timelineRef.current;
+    if (el) {
+      savedScrollTopRef.current = el.scrollTop;
+      wasAtBottomBeforePinsRef.current =
+        el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    }
+    setShowPins(true);
+  };
+
   const scrollToUnread = () => {
+    const jump = () => {
+      if (firstUnreadKey) {
+        const target = timelineRef.current?.querySelector(
+          `[data-msg-key="${CSS.escape(firstUnreadKey)}"]`,
+        );
+        if (target) {
+          target.scrollIntoView({ block: "center", behavior: "smooth" });
+          markAllRead();
+          return;
+        }
+      }
+      scrollToBottom("smooth");
+    };
     if (showPins) {
       setShowPins(false);
-      requestAnimationFrame(() => {
-        if (firstUnreadKey) {
-          const target = timelineRef.current?.querySelector(
-            `[data-msg-key="${CSS.escape(firstUnreadKey)}"]`,
-          );
-          if (target) {
-            target.scrollIntoView({ block: "center", behavior: "smooth" });
-            return;
-          }
-        }
-        scrollToBottom("smooth");
-      });
+      requestAnimationFrame(() => requestAnimationFrame(jump));
       return;
     }
-    if (firstUnreadKey) {
-      const target = timelineRef.current?.querySelector(
-        `[data-msg-key="${CSS.escape(firstUnreadKey)}"]`,
-      );
-      if (target) {
-        target.scrollIntoView({ block: "center", behavior: "smooth" });
-        setUnreadCount(0);
-        setFirstUnreadKey(null);
-        return;
-      }
-    }
-    scrollToBottom("smooth");
+    jump();
   };
 
   const handleTimelineScroll = () => {
+    if (showPins) return;
     const el = timelineRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distanceFromBottom < 80;
     isAtBottomRef.current = atBottom;
-    if (atBottom && unreadCount > 0) {
-      setUnreadCount(0);
-      setFirstUnreadKey(null);
+    if (firstUnreadKey) {
+      updateUnreadDirection(firstUnreadKey);
+    }
+    if (atBottom && unreadCount > 0 && !suppressAutoClearRef.current) {
+      markAllRead();
     }
   };
 
@@ -212,26 +290,77 @@ export function ChatPanel({
     if (!hasInitialScrollRef.current && messages.length > 0) {
       hasInitialScrollRef.current = true;
       prevMsgCountRef.current = messages.length;
-      bottom.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
-      isAtBottomRef.current = true;
+
+      const savedKey = readLastReadKey();
+      let unreadList: { msg: ChatMessage; idx: number }[] = [];
+
+      if (savedKey) {
+        const savedIdx = messages.findIndex(
+          (m, i) => msgKey(m, i) === savedKey,
+        );
+        if (savedIdx >= 0) {
+          unreadList = messages
+            .map((msg, idx) => ({ msg, idx }))
+            .filter(
+              ({ msg, idx }) =>
+                idx > savedIdx && !msg.system && !isOwnMessage(msg),
+            );
+        }
+      } else {
+        const boundaryIdx = messages.findIndex((m) => m.unreadBoundary);
+        if (boundaryIdx >= 0) {
+          unreadList = messages
+            .map((msg, idx) => ({ msg, idx }))
+            .filter(
+              ({ msg, idx }) =>
+                idx >= boundaryIdx && !msg.system && !isOwnMessage(msg),
+            );
+        }
+      }
+
+      if (unreadList.length > 0) {
+        const targetKey = msgKey(unreadList[0].msg, unreadList[0].idx);
+        setUnreadCount(unreadList.length);
+        setFirstUnreadKey(targetKey);
+        setUnreadDirection("up");
+        suppressAutoClearRef.current = true;
+        bottom.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+        isAtBottomRef.current = true;
+        requestAnimationFrame(() => {
+          updateUnreadDirection(targetKey);
+          setTimeout(() => {
+            suppressAutoClearRef.current = false;
+          }, 200);
+        });
+      } else {
+        bottom.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+        isAtBottomRef.current = true;
+        const latest = getLatestMessageKey(messages);
+        if (latest) persistLastReadKey(latest);
+      }
       return;
     }
+
     const prevCount = prevMsgCountRef.current;
     prevMsgCountRef.current = messages.length;
     if (messages.length <= prevCount) return;
 
     const added = messages.slice(prevCount);
     const hasOwn = added.some((m) => !m.system && isOwnMessage(m));
-    const incomingFromOthers = added.filter((m) => !m.system && !isOwnMessage(m));
+    const incomingFromOthers = added.filter(
+      (m) => !m.system && !isOwnMessage(m),
+    );
 
-    if (hasOwn || (isAtBottomRef.current && !showPins)) {
+    if (hasOwn || (isAtBottomRef.current && !showPins && unreadCount === 0)) {
       bottom.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       isAtBottomRef.current = true;
-      setUnreadCount(0);
-      setFirstUnreadKey(null);
+      markAllRead();
     } else if (incomingFromOthers.length > 0) {
+      const nextFirstKey =
+        firstUnreadKey || msgKey(incomingFromOthers[0], prevCount);
       setUnreadCount((c) => c + incomingFromOthers.length);
-      setFirstUnreadKey((prev) => prev || msgKey(incomingFromOthers[0], prevCount));
+      setFirstUnreadKey(nextFirstKey);
+      requestAnimationFrame(() => updateUnreadDirection(nextFirstKey));
     }
   }, [messages.length, showPins]);
 
@@ -509,7 +638,7 @@ export function ChatPanel({
           variant="ghost"
           className={!showPins ? "active" : ""}
           icon="chat"
-          onClick={() => setShowPins(false)}
+          onClick={openConversationTab}
         >
           Team conversation
           {unreadCount > 0 ? (
@@ -526,7 +655,7 @@ export function ChatPanel({
           variant="ghost"
           className={showPins ? "active" : ""}
           icon="pin"
-          onClick={() => setShowPins(true)}
+          onClick={openPinsTab}
         >
           Pinned messages
           {pinnedCount > 0 && <span className="tab-count">{pinnedCount}</span>}
@@ -701,8 +830,8 @@ export function ChatPanel({
                     >
                       <span>
                         {unreadCount > 0
-                          ? `${unreadCount} tin nhắn mới`
-                          : "NEW MESSAGES"}
+                          ? `${unreadCount} tin nhắn chưa đọc`
+                          : "TIN NHẮN CHƯA ĐỌC"}
                       </span>
                     </div>
                   )}
@@ -958,7 +1087,8 @@ export function ChatPanel({
               }}
               onClick={scrollToUnread}
             >
-              {unreadCount} tin nhắn mới ↓
+              Xem {unreadCount} tin nhắn chưa đọc{" "}
+              {unreadDirection === "up" ? "↑" : "↓"}
             </Button>
           </div>
         )}

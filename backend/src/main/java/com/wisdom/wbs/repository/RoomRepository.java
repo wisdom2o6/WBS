@@ -14,4 +14,6 @@ public interface RoomRepository extends JpaRepository<Room, UUID> {
     List<Room> findByProjectId(UUID projectId);
     
     List<Room> findByProjectWorkspaceId(UUID workspaceId);
+
+    boolean existsByIdAndProjectWorkspaceId(UUID roomId, UUID workspaceId);
 }

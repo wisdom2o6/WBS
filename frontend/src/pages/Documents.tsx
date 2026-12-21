@@ -211,21 +211,45 @@ export default function Documents({ roomId }: { roomId?: string }) {
   const [roomDocument, setRoomDocument] = useState("");
   const [deleteId, setDeleteId] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
   const navigate = useNavigate();
   const toast = useToast();
   useEffect(() => {
     if (demo || !workspace?.id) return;
     let active = true;
     setLoading(true);
+    setLoadError("");
     const url = new URL(`${API_BASE}/workspaces/${workspace.id}/documents`);
     if (roomId) url.searchParams.set("roomId", roomId);
     fetch(url, { headers: authHeaders() })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      .then(async (response) => {
+        if (!response.ok) {
+          const errBody = await response.json().catch(() => null);
+          const serverMsg =
+            typeof errBody?.message === "string" && errBody.message.trim()
+              ? errBody.message.trim()
+              : "";
+          if (
+            response.status === 404 ||
+            response.status === 405 ||
+            response.status === 501
+          ) {
+            throw new Error(
+              "Document persistence is not available on this backend.",
+            );
+          }
+          throw new Error(
+            serverMsg
+              ? `HTTP ${response.status}: ${serverMsg}`
+              : `Server error (HTTP ${response.status}): could not load documents. Please try again.`,
+          );
+        }
         return response.json() as Promise<Document[]>;
       })
       .then((data) => {
         if (!active) return;
+        setLoadError("");
         setDocuments((prev) => [
           ...prev.filter(
             (doc) =>
@@ -235,14 +259,20 @@ export default function Documents({ roomId }: { roomId?: string }) {
           ...data,
         ]);
       })
-      .catch(() => {
-        if (active) toast("Documents could not be loaded from the server.", true);
+      .catch((err: unknown) => {
+        if (!active) return;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "Unable to reach the server to load documents. Please try again.";
+        setLoadError(message);
+        toast(message, true);
       })
       .finally(() => active && setLoading(false));
     return () => {
       active = false;
     };
-  }, [demo, roomId, setDocuments, toast, workspace?.id]);
+  }, [demo, reloadTick, roomId, setDocuments, toast, workspace?.id]);
   const currentId = roomId ? roomDocument : documentId;
   const current = documents.find(
     (d) =>
@@ -321,11 +351,25 @@ export default function Documents({ roomId }: { roomId?: string }) {
           </Button>
         )}
       </div>
-      <Notice>
-        {demo
-          ? "Sample documents and local drafts. Editing works in this session; real-time co-editing is not connected."
-          : "Document persistence and collaboration are not available on this backend. Documents created here are session-only drafts. Download a copy before leaving."}
-      </Notice>
+      {demo ? (
+        <Notice>
+          Sample documents and local drafts. Editing works in this session;
+          real-time co-editing is not connected.
+        </Notice>
+      ) : loadError ? (
+        <Notice tone="error">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <span>{loadError}</span>
+            <Button
+              variant="secondary"
+              disabled={loading}
+              onClick={() => setReloadTick((t) => t + 1)}
+            >
+              Retry
+            </Button>
+          </div>
+        </Notice>
+      ) : null}
       {!can.create && (
         <div className="doc-permission">
           <PermissionNote role={role}>
@@ -530,10 +574,12 @@ export default function Documents({ roomId }: { roomId?: string }) {
               open(doc.id);
             }}
           >
-            <Notice>
-              This document is a session-only local draft, not a synchronized
-              team document.
-            </Notice>
+            {demo && (
+              <Notice>
+                This document is a session-only local draft, not a synchronized
+                team document.
+              </Notice>
+            )}
             <Field label="Document title" error={titleError}>
               <Input
                 maxLength={200}
@@ -1715,10 +1761,22 @@ function DocumentEditor({
             <dd>{room ? `Room members of ${room.name}` : "Workspace members"}</dd>
             <dt>Storage</dt>
             <dd>
-              Session-only local draft <Badge tone="warning">Not synced</Badge>
+              {demo ? (
+                <>
+                  Session-only local draft <Badge tone="warning">Not synced</Badge>
+                </>
+              ) : (
+                <>
+                  Saved to workspace server <Badge tone="success">Synced</Badge>
+                </>
+              )}
             </dd>
             <dt>Collaboration</dt>
-            <dd>Real-time co-editing is planned and not connected.</dd>
+            <dd>
+              {demo
+                ? "Real-time co-editing is planned and not connected."
+                : "Synced via workspace server."}
+            </dd>
           </dl>
         </Modal>
       )}

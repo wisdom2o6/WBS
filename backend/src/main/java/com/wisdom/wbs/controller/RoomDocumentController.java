@@ -125,20 +125,14 @@ public class RoomDocumentController {
     }
 
     private void requireRoomWorkspace(UUID roomId, UUID workspaceId) {
-        boolean belongsToWorkspace = roomRepository.findById(roomId)
-                .map(room -> room.getProject().getWorkspace().getId().equals(workspaceId))
-                .orElse(false);
-        if (!belongsToWorkspace) {
+        if (!roomRepository.existsByIdAndProjectWorkspaceId(roomId, workspaceId)) {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.NOT_FOUND, "Room does not exist in this workspace.");
         }
     }
 
     private void requireProjectWorkspace(UUID projectId, UUID workspaceId) {
-        boolean belongsToWorkspace = projectRepository.findById(projectId)
-                .map(project -> project.getWorkspace().getId().equals(workspaceId))
-                .orElse(false);
-        if (!belongsToWorkspace) {
+        if (!projectRepository.existsByIdAndWorkspaceId(projectId, workspaceId)) {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.NOT_FOUND, "Project does not exist in this workspace.");
         }
