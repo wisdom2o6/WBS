@@ -1287,7 +1287,7 @@ function DocumentEditor({
               Insert block
             </Button>
             <Button
-              variant="secondary"
+              variant="primary"
               style={{ marginInlineStart: 8 }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={openAi}
