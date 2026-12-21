@@ -785,15 +785,15 @@ export function ChatPanel({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {canPost && (
               <Button
-                variant="secondary"
-                icon="check"
-                onClick={() => setShowTaskSuggestions(true)}
-              >
-                Đề xuất task
-              </Button>
+              variant="primary"
+              icon="check"
+              onClick={() => setShowTaskSuggestions(true)}
+            >
+              Đề xuất task
+            </Button>
             )}
             <Button
-              variant="secondary"
+              variant="primary"
               icon="sparkles"
               onClick={() => setShowSummary(true)}
             >
