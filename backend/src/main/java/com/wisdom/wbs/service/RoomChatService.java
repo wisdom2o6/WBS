@@ -29,6 +29,8 @@ public class RoomChatService {
     private final MessageReactionRepository reactionRepository;
     private final RoomFileRepository fileRepository;
     private final RoomKeyEnvelopeRepository keyEnvelopeRepository;
+    private final RoomMemberRepository roomMemberRepository;
+    private final NotificationService notificationService;
     private final SimpMessagingTemplate messagingTemplate;
     private final RoomPermissionService roomPermissionService;
 
@@ -98,7 +100,84 @@ public class RoomChatService {
                 .build();
 
         RoomMessage saved = messageRepository.save(msg);
+        notifyMentions(roomId, saved, sender, req.getMentionedUserIds(), Boolean.TRUE.equals(req.getMentionAll()));
         return toDtoList(List.of(saved)).getFirst();
+    }
+
+    private void notifyMentions(
+            UUID roomId,
+            RoomMessage saved,
+            User sender,
+            List<UUID> mentionedUserIds,
+            boolean mentionAll) {
+        if (!mentionAll && (mentionedUserIds == null || mentionedUserIds.isEmpty())) {
+            return;
+        }
+        try {
+            Room room = roomRepository.findById(roomId).orElse(null);
+            if (room == null || room.getProject() == null || room.getProject().getWorkspace() == null) {
+                return;
+            }
+            UUID workspaceId = room.getProject().getWorkspace().getId();
+            String roomName = room.getName() != null && !room.getName().isBlank() ? room.getName() : "phòng chat";
+            String senderName = sender.getFullName() != null && !sender.getFullName().isBlank()
+                    ? sender.getFullName()
+                    : sender.getUsername();
+
+            Map<UUID, User> recipients = new LinkedHashMap<>();
+            if (mentionAll) {
+                List<RoomMember> activeMembers = roomMemberRepository.findByIdRoomIdAndBlockedFalse(roomId);
+                for (RoomMember member : activeMembers) {
+                    User u = member.getUser();
+                    if (u != null && !u.getId().equals(sender.getId())) {
+                        recipients.put(u.getId(), u);
+                    }
+                }
+            }
+            if (mentionedUserIds != null) {
+                for (UUID targetId : mentionedUserIds) {
+                    if (targetId == null || targetId.equals(sender.getId()) || recipients.containsKey(targetId)) {
+                        continue;
+                    }
+                    userRepository.findById(targetId).ifPresent(target -> {
+                        if (roomPermissionService.effectiveRole(roomId, target.getUsername()).isPresent()) {
+                            recipients.put(target.getId(), target);
+                        }
+                    });
+                }
+            }
+
+            if (recipients.isEmpty()) {
+                return;
+            }
+
+            Instant now = Instant.now();
+            String path = "/room/" + roomId + "/chat?messageId=" + saved.getId();
+            String title = mentionAll
+                    ? senderName + " đã nhắc @all trong " + roomName
+                    : senderName + " đã nhắc đến bạn trong " + roomName;
+            String detail = "Nhấn để mở tin nhắn được nhắc trong cuộc trò chuyện.";
+            String priority = mentionAll ? "IMPORTANT" : "NORMAL";
+
+            for (User recipient : recipients.values()) {
+                AppNotification notification = AppNotification.builder()
+                        .workspaceId(workspaceId)
+                        .recipientId(recipient.getId())
+                        .senderId(sender.getId())
+                        .senderName(senderName)
+                        .type("CHAT_MENTION")
+                        .priority(priority)
+                        .title(title)
+                        .detail(detail)
+                        .path(path)
+                        .read(false)
+                        .createdAt(now)
+                        .build();
+                notificationService.createAndPush(notification, recipient.getUsername());
+            }
+        } catch (Exception ignored) {
+            // Không làm gián đoạn việc gửi tin nhắn nếu tạo thông báo nhắc tên gặp lỗi
+        }
     }
 
     // 2b. Lưu và broadcast tin nhắn mới (dùng cho REST POST /messages)

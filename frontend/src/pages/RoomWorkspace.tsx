@@ -46,6 +46,11 @@ export default function RoomWorkspace() {
   const [projectMembers, setProjectMembers] = useState<
     { fullName: string; avatarUrl?: string | null }[]
   >([]);
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+
+  useEffect(() => {
+    setChatUnreadCount(0);
+  }, [roomId]);
 
   useEffect(() => {
     if (room?.id && workspace?.id)
@@ -198,6 +203,19 @@ export default function RoomWorkspace() {
           >
             <Icon name={t.icon} size={15} />
             {t.label}
+            {t.key === "chat" && chatUnreadCount > 0 && (
+              <span
+                className="tab-count"
+                style={{
+                  background: "#e11d48",
+                  color: "#fff",
+                  marginLeft: 6,
+                }}
+                aria-label={`${chatUnreadCount} tin nhắn chưa đọc`}
+              >
+                {chatUnreadCount > 99 ? "99+" : chatUnreadCount}
+              </span>
+            )}
           </Link>
         ))}
         <span>
@@ -220,6 +238,7 @@ export default function RoomWorkspace() {
           view={active === "chat" ? "chat" : "canvas"}
           isActive={active === "canvas" || active === "chat"}
           readOnly={isReadOnly}
+          onChatUnreadChange={setChatUnreadCount}
         />
       </div>
       <Suspense fallback={<Skeleton />}>

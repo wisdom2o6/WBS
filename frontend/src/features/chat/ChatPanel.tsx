@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import { useAuth } from "../../context/AuthContext";
@@ -82,6 +82,8 @@ export interface ChatPanelProps {
       clientMessageId?: string;
       replyToId?: string;
       attachmentFileId?: string;
+      mentionedUserIds?: string[];
+      mentionAll?: boolean;
     },
   ) => boolean | Promise<boolean>;
   onEdit?: (messageId: string, newPlainText: string) => boolean | void | Promise<boolean | void>;
@@ -95,6 +97,7 @@ export interface ChatPanelProps {
   onTyping?: (isTyping: boolean) => void;
   readOnly?: boolean;
   role?: string;
+  onUnreadCountChange?: (count: number) => void;
 }
 
 export function ChatPanel({
@@ -114,6 +117,7 @@ export function ChatPanel({
   onTyping,
   readOnly,
   role,
+  onUnreadCountChange,
 }: ChatPanelProps) {
   const { roomId } = useParams<{ roomId: string }>();
   const { demo, members, can, setTasks } = useWorkspace();
@@ -140,6 +144,38 @@ export function ChatPanel({
   const [unreadCount, setUnreadCount] = useState(0);
   const [firstUnreadKey, setFirstUnreadKey] = useState<string | null>(null);
   const [unreadDirection, setUnreadDirection] = useState<"up" | "down">("up");
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const targetMessageId = searchParams.get("messageId");
+
+  useEffect(() => {
+    onUnreadCountChange?.(unreadCount);
+  }, [onUnreadCountChange, unreadCount]);
+
+  useEffect(() => {
+    if (!targetMessageId || messages.length === 0) return;
+    const idx = messages.findIndex(
+      (m) => m.id === targetMessageId || m.clientMessageId === targetMessageId,
+    );
+    if (idx < 0) return;
+    const key = msgKey(messages[idx], idx);
+    setShowPins(false);
+    requestAnimationFrame(() => {
+      const el = timelineRef.current?.querySelector(
+        `[data-msg-key="${CSS.escape(key)}"]`,
+      );
+      if (el) {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        setHighlightedKey(key);
+        setTimeout(() => {
+          setHighlightedKey((prev) => (prev === key ? null : prev));
+        }, 3000);
+        const next = new URLSearchParams(searchParams);
+        next.delete("messageId");
+        setSearchParams(next, { replace: true });
+      }
+    });
+  }, [messages, searchParams, setSearchParams, targetMessageId]);
 
   const file = useRef<HTMLInputElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -423,7 +459,12 @@ export function ChatPanel({
   const deliver = async (
     clientMessageId: string,
     body: string,
-    options?: { replyToId?: string; attachmentFileId?: string },
+    options?: {
+      replyToId?: string;
+      attachmentFileId?: string;
+      mentionedUserIds?: string[];
+      mentionAll?: boolean;
+    },
   ) => {
     if (demo) {
       setTimeout(() => {
@@ -442,6 +483,8 @@ export function ChatPanel({
         clientMessageId,
         replyToId: options?.replyToId,
         attachmentFileId: options?.attachmentFileId,
+        mentionedUserIds: options?.mentionedUserIds,
+        mentionAll: options?.mentionAll,
       });
       if (!ok) {
         setMessages((prev) =>
@@ -501,6 +544,14 @@ export function ChatPanel({
 
     sendingRef.current = true;
     const body = text.trim() || (attachment ? `Shared ${attachment.name}` : "");
+    const mentionAll = /(?:^|\s)@all\b/i.test(body);
+    const mentionedUserIds = members
+      .filter((m) => {
+        if (!m.username) return false;
+        const escaped = m.username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(?:^|\\s)@${escaped}\\b`, "i").test(body);
+      })
+      .map((m) => m.userId);
     const clientMessageId = crypto.randomUUID();
     const replyPreview = reply
       ? `${nameFor(reply.senderUsername)}: ${parseReply(reply).body}`
@@ -525,7 +576,12 @@ export function ChatPanel({
       },
     ]);
 
-    void deliver(clientMessageId, body, { replyToId, attachmentFileId }).finally(() => {
+    void deliver(clientMessageId, body, {
+      replyToId,
+      attachmentFileId,
+      mentionedUserIds: mentionedUserIds.length ? mentionedUserIds : undefined,
+      mentionAll: mentionAll || undefined,
+    }).finally(() => {
       sendingRef.current = false;
     });
     setText("");
@@ -837,6 +893,15 @@ export function ChatPanel({
                   )}
                 <div
                   className={`chat-message ${grouped ? "grouped" : ""} ${selectedKey === m._key ? "selected" : ""} ${m.status ? `status-${m.status}` : ""} ${own ? "own" : ""}`}
+                  style={
+                    highlightedKey === m._key
+                      ? {
+                          background: "rgba(36, 85, 214, 0.12)",
+                          borderRadius: 10,
+                          transition: "background 0.4s ease",
+                        }
+                      : undefined
+                  }
                   tabIndex={0}
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest("button,a")) return;
@@ -918,9 +983,20 @@ export function ChatPanel({
                     {!m.deleted && !m.attachment && m.attachmentUrl && (
                       <span
                         className="message-edited"
-                        style={{ display: "block", marginTop: 4 }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          marginTop: 4,
+                          padding: "6px 10px",
+                          borderRadius: 8,
+                          background: "rgba(180, 71, 63, 0.08)",
+                          color: "#b4473f",
+                          fontStyle: "normal",
+                        }}
                       >
-                        [Tệp đính kèm đã bị xóa khỏi phòng]
+                        <Icon name="alert" size={12} />
+                        File không tồn tại
                       </span>
                     )}
                     {!m.deleted && m.reactions?.length ? (
@@ -1210,6 +1286,20 @@ export function ChatPanel({
               </div>
               {mention && (
                 <div className="mention-menu">
+                  <Button
+                    variant="ghost"
+                    key="__mention_all__"
+                    onClick={() => {
+                      setText(
+                        (prev) =>
+                          `${prev.endsWith("@") ? prev.slice(0, -1) : prev} @all `,
+                      );
+                      setMention(false);
+                    }}
+                  >
+                    Tất cả mọi người
+                    <small>@all</small>
+                  </Button>
                   {members.map((m) => (
                     <Button
                       variant="ghost"

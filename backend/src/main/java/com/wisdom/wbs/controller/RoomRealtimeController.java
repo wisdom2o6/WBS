@@ -66,6 +66,8 @@ public class RoomRealtimeController {
         req.setAttachmentFileId(message.getAttachmentFileId());
         req.setEncryptionMode(message.getEncryptionMode());
         req.setKeyVersion(message.getKeyVersion());
+        req.setMentionedUserIds(message.getMentionedUserIds());
+        req.setMentionAll(message.getMentionAll());
 
         String identifier = principal.getName();
         return roomChatService.saveMessageOnly(roomId, req, identifier);

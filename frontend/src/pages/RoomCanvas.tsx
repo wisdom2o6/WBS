@@ -424,11 +424,13 @@ export const RoomCanvas: React.FC<{
   isActive?: boolean;
   readOnly?: boolean;
   effectiveRole?: "OWNER" | "ADMIN" | "MEMBER" | "EDITOR" | "VIEWER";
+  onChatUnreadChange?: (count: number) => void;
 }> = ({
   view = "canvas",
   isActive = true,
   readOnly: readOnlyProp = false,
   effectiveRole: effectiveRoleProp,
+  onChatUnreadChange,
 }) => {
   const { roomId } = useParams<{ roomId: string }>();
   const { token, user } = useAuth();
@@ -554,6 +556,73 @@ export const RoomCanvas: React.FC<{
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+
+  useEffect(() => {
+    if (!onChatUnreadChange || !roomId) return;
+    if (view === "chat" && isActive) return;
+
+    const myUserId = demo ? undefined : user?.id || user?.userId;
+    const username = demo ? "alex" : user?.username;
+    const displayName = demo ? "Alex" : user?.fullName || user?.username;
+    const userStorageKey = myUserId || username || displayName || "anon";
+    const storageKey = `wbs:chat:last-read:${roomId}:${userStorageKey}`;
+
+    const isOwn = (m: ChatMessage) =>
+      (!!myUserId && m.senderId === myUserId) ||
+      m.senderUsername === username ||
+      m.senderUsername === displayName;
+
+    const keyFor = (m: ChatMessage, idx: number) =>
+      m.id || m.clientMessageId || `idx-${idx}`;
+
+    if (messages.length === 0) {
+      onChatUnreadChange(0);
+      return;
+    }
+
+    let savedKey: string | null = null;
+    try {
+      savedKey = window.localStorage.getItem(storageKey);
+    } catch {
+      savedKey = null;
+    }
+
+    if (savedKey) {
+      const savedIdx = messages.findIndex(
+        (m, idx) => keyFor(m, idx) === savedKey,
+      );
+      if (savedIdx >= 0) {
+        const count = messages.filter(
+          (m, idx) => idx > savedIdx && !m.system && !isOwn(m),
+        ).length;
+        onChatUnreadChange(count);
+        return;
+      }
+    }
+
+    const boundaryIdx = messages.findIndex((m) => m.unreadBoundary);
+    if (boundaryIdx >= 0) {
+      const count = messages.filter(
+        (m, idx) => idx >= boundaryIdx && !m.system && !isOwn(m),
+      ).length;
+      onChatUnreadChange(count);
+      return;
+    }
+
+    // Lần đầu mở phòng: ghi nhận mốc hiện tại để tin nhắn mới tới khi đang ở tab khác được đếm ngay
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const latest = keyFor(messages[i], i);
+      if (latest) {
+        try {
+          window.localStorage.setItem(storageKey, latest);
+        } catch {
+          // Ignore storage errors
+        }
+        break;
+      }
+    }
+    onChatUnreadChange(0);
+  }, [demo, isActive, messages, onChatUnreadChange, roomId, user, view]);
 
   const stompClientRef = useRef<Client | null>(null);
   const stageRef = useRef<any>(null);
@@ -1220,6 +1289,8 @@ export const RoomCanvas: React.FC<{
       clientMessageId?: string;
       replyToId?: string;
       attachmentFileId?: string;
+      mentionedUserIds?: string[];
+      mentionAll?: boolean;
     },
   ) => {
     if (!message.trim() || !stompClientRef.current?.connected || !roomId)
@@ -1233,6 +1304,8 @@ export const RoomCanvas: React.FC<{
           clientMessageId: options?.clientMessageId,
           replyToId: options?.replyToId,
           attachmentFileId: options?.attachmentFileId,
+          mentionedUserIds: options?.mentionedUserIds,
+          mentionAll: options?.mentionAll,
           senderId: user?.id || user?.userId || user?.username || "",
           senderName: user?.fullName || user?.username || "Member",
           content: encrypted,
@@ -2642,6 +2715,7 @@ export const RoomCanvas: React.FC<{
           onTyping={handleTyping}
           readOnly={readOnly}
           role={effectiveRole}
+          onUnreadCountChange={onChatUnreadChange}
         />
       )}
       <div

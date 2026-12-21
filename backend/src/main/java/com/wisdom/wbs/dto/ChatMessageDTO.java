@@ -32,6 +32,8 @@ public class ChatMessageDTO {
 
     private String encryptionMode;
     private Integer keyVersion;
+    private List<UUID> mentionedUserIds;
+    private Boolean mentionAll;
     private List<ReactionGroupDto> reactions;
     private AttachmentDto attachment;
 
