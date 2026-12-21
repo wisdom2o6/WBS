@@ -1293,7 +1293,7 @@ function DocumentEditor({
               onMouseDown={(e) => e.preventDefault()}
               onClick={openAi}
             >
-              Ask AI
+              AI
             </Button>
             <span className="small-text muted">
               Markdown formatting · Local draft · No live co-editing
