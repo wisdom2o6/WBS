@@ -17,6 +17,9 @@ public interface RoomMemberRepository extends JpaRepository<RoomMember, RoomMemb
     @EntityGraph(attributePaths = {"user"})
     List<RoomMember> findByIdRoomId(UUID roomId);
 
+    @EntityGraph(attributePaths = {"user"})
+    List<RoomMember> findByIdRoomIdAndBlockedFalse(UUID roomId);
+
     Optional<RoomMember> findByIdRoomIdAndIdUserId(UUID roomId, UUID userId);
 
     Optional<RoomMember> findByRoom_IdAndUser_Username(UUID roomId, String username);
