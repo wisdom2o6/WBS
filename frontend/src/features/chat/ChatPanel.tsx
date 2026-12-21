@@ -874,6 +874,9 @@ export function ChatPanel({
             const canDelete = (own || isOwner) && canPost && !!m.id;
             const { reply: replyText, body } = parseReply(m);
             const isImage = m.attachment?.type?.startsWith("image/");
+            const isMissingAttachment = !m.deleted && !m.attachment && !!m.attachmentUrl;
+            const hideAutoSharedText =
+              isMissingAttachment && /^Shared\s+\S+/i.test(body.trim());
             return (
               <div key={m._key} data-msg-key={m._key}>
                 {(m.unreadBoundary || m._key === firstUnreadKey) &&
@@ -934,12 +937,14 @@ export function ChatPanel({
                         {replyText}
                       </div>
                     )}
-                    <p style={m.deleted ? { opacity: 0.6, fontStyle: "italic" } : undefined}>
-                      {body}
-                      {m.edited && !m.deleted && (
-                        <em className="message-edited">(edited)</em>
-                      )}
-                    </p>
+                    {!hideAutoSharedText && (
+                      <p style={m.deleted ? { opacity: 0.6, fontStyle: "italic" } : undefined}>
+                        {body}
+                        {m.edited && !m.deleted && (
+                          <em className="message-edited">(edited)</em>
+                        )}
+                      </p>
+                    )}
                     {!m.deleted &&
                       m.attachment &&
                       (isImage ? (

@@ -1286,7 +1286,13 @@ function DocumentEditor({
             >
               Insert block
             </Button>
-            <Button variant="secondary" icon="sparkles" onMouseDown={(e) => e.preventDefault()} onClick={openAi}>
+            <Button
+              variant="secondary"
+              icon="sparkles"
+              style={{ marginInlineStart: 8 }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={openAi}
+            >
               Ask AI
             </Button>
             <span className="small-text muted">
