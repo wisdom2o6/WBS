@@ -1288,7 +1288,6 @@ function DocumentEditor({
             </Button>
             <Button
               variant="secondary"
-              icon="sparkles"
               style={{ marginInlineStart: 8 }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={openAi}
